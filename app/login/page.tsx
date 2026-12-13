@@ -27,12 +27,9 @@ export default function LoginPage() {
         if (error) {
           alert(error.message);
         } else {
-          // Best-effort CRM lead capture; signup must succeed regardless of CRM availability.
-          fetch("/api/crm/sync-contact", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email, tags: ["GCore Signup"], source: "GCore Signup" }),
-          }).catch(() => {});
+          // No CRM sync here: there is no session yet (email confirmation
+          // is pending), so the authenticated /api/crm/sync-contact route
+          // would reject it. Lead capture happens on first sign-in below.
           alert("Check your email for the confirmation link!");
         }
       } else {
@@ -40,6 +37,16 @@ export default function LoginPage() {
         if (error) {
           alert(error.message);
         } else {
+          // Best-effort CRM sync, now that we are authenticated. The route
+          // only ever syncs the signed-in user's own email. Fire-and-forget
+          // with keepalive so navigation can't cancel it, and sign-in must
+          // succeed regardless of CRM availability.
+          fetch("/api/crm/sync-contact", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tags: ["GCore Login"], source: "GCore Login" }),
+            keepalive: true,
+          }).catch(() => {});
           if (isAdminLogin) {
             router.push("/admin");
           } else {

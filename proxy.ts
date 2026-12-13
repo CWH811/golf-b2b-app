@@ -49,9 +49,15 @@ export async function proxy(request: NextRequest) {
 }
 
 // Ensure the proxy only runs on relevant routes (ignores static files, images, etc.)
+// manifest.webmanifest and sw.js MUST stay excluded: browsers fetch them
+// without an auth session, and redirecting them to /login breaks PWA
+// installability and service-worker registration for logged-out visitors.
+// robots.txt/sitemap.xml are excluded for the same reason (public files).
+// Every exclusion is anchored and dot-escaped so lookalike paths such as
+// /swXjs or /sw.js-anything do NOT bypass the proxy.
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static(?:/|$)|_next/image(?:/|$)|favicon\\.ico$|manifest\\.webmanifest$|sw\\.js$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }
 

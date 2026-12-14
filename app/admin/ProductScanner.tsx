@@ -418,7 +418,7 @@ export function ProductScanner() {
             <p className="text-sm font-semibold text-white">{result.product_details.name}</p>
           </div>
           <div>
-            <span className="text-xs text-slate-500">Base Price</span>
+            <span className="text-xs text-slate-500">Estimated price (list)</span>
             <p className="text-sm font-semibold text-white">${result.product_details.base_price.toFixed(2)}</p>
           </div>
         </div>
@@ -481,7 +481,7 @@ export function ProductScanner() {
             <p className="text-sm font-semibold text-white">{result.product_details.name}</p>
           </div>
           <div>
-            <span className="text-xs text-slate-500">Base Price</span>
+            <span className="text-xs text-slate-500">Estimated price (list)</span>
             <p className="text-sm font-semibold text-white">${result.product_details.base_price.toFixed(2)}</p>
           </div>
         </div>

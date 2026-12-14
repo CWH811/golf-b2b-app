@@ -9,6 +9,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { supabase } from "@/lib/supabase";
 import { useCartStore } from "@/lib/store";
 import { BottomNav } from "@/components/BottomNav";
+import {
+  ESTIMATE_PRICING_NOTE,
+  ESTIMATED_PRICE_SHORT_LABEL,
+  ESTIMATED_SUBTOTAL_LABEL,
+  ESTIMATED_TOTAL_LABEL,
+  FINAL_PRICE_NOTE,
+  formatEstimatedPrice,
+  formatMoney,
+} from "@/lib/pricing";
 
 type OrderConfirmation = {
   orderNumber: string;
@@ -135,6 +144,7 @@ export default function CartPage() {
                   ? "A confirmation email is on its way."
                   : "Please keep this order number for your records — we will confirm availability and delivery with you directly."}
               </p>
+              <p className="text-xs text-slate-400">{ESTIMATE_PRICING_NOTE}</p>
               <div className="space-y-2">
                 {confirmation.items.map((item) => (
                   <div
@@ -144,18 +154,21 @@ export default function CartPage() {
                     <div>
                       <p className="font-semibold text-white">{item.name || item.sku}</p>
                       <p className="text-slate-400">
-                        {item.quantity} × ${item.price_at_purchase.toFixed(2)}
+                        {item.quantity} × {formatEstimatedPrice(item.price_at_purchase)}
                       </p>
                     </div>
-                    <span className="font-semibold text-white">${item.line_total.toFixed(2)}</span>
+                    <span className="font-semibold text-white">
+                      {ESTIMATED_PRICE_SHORT_LABEL} {formatMoney(item.line_total)}
+                    </span>
                   </div>
                 ))}
               </div>
               <div className="rounded-xl border border-white/10 bg-black/20 p-3">
                 <div className="flex items-center justify-between text-sm text-slate-300">
-                  <span>Total</span>
-                  <span className="font-semibold text-white">${confirmation.total.toFixed(2)}</span>
+                  <span>{ESTIMATED_TOTAL_LABEL}</span>
+                  <span className="font-semibold text-white">{formatMoney(confirmation.total)}</span>
                 </div>
+                <p className="mt-1 text-xs text-slate-500">{FINAL_PRICE_NOTE}</p>
               </div>
               <Link href="/history" className="block">
                 <Button className="w-full bg-[#39FF14] text-black font-bold uppercase tracking-widest hover:bg-[#32e012]">
@@ -201,7 +214,7 @@ export default function CartPage() {
                           <p className="font-semibold text-white">{item.name}</p>
                           <p className="text-sm text-slate-400">SKU: {item.sku}</p>
                           <p className="mt-1 text-[#39FF14] font-bold">
-                            ${item.price.toFixed(2)} each
+                            {formatEstimatedPrice(item.price)} each
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -298,11 +311,11 @@ export default function CartPage() {
 
                   <div className="rounded-xl border border-white/10 bg-black/20 p-3">
                     <div className="flex items-center justify-between text-sm text-slate-300">
-                      <span>Subtotal</span>
-                      <span className="font-semibold text-white">${subtotal.toFixed(2)}</span>
+                      <span>{ESTIMATED_SUBTOTAL_LABEL}</span>
+                      <span className="font-semibold text-white">{formatMoney(subtotal)}</span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
-                      Final pricing is confirmed from the catalog when your order is placed.
+                      {ESTIMATE_PRICING_NOTE}
                     </p>
                   </div>
 

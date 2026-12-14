@@ -39,3 +39,52 @@ export async function fetchAllPages<T>(
     },
   };
 }
+
+// ── Customer catalog pagination ─────────────────────────────────────
+// The visible catalog is ~3,090 products, so the catalog page must
+// never fetch it in one response (PostgREST truncates at max-rows).
+// It pages server-side with an exact total count; search/category/
+// supplier filters are applied in the same query, so they always run
+// across the full visible set, not just the loaded page.
+
+export const CATALOG_PAGE_SIZE = 48;
+
+/** 1-based page -> inclusive PostgREST .range(from, to) bounds. */
+export function catalogPageRange(
+  page: number,
+  pageSize: number = CATALOG_PAGE_SIZE
+): { from: number; to: number } {
+  const safePage = Number.isFinite(page) ? Math.max(1, Math.floor(page)) : 1;
+  const safeSize = Number.isFinite(pageSize)
+    ? Math.max(1, Math.floor(pageSize))
+    : CATALOG_PAGE_SIZE;
+  const from = (safePage - 1) * safeSize;
+  return { from, to: from + safeSize - 1 };
+}
+
+/** Number of pages for a total; 0 when there is nothing to show. */
+export function catalogTotalPages(
+  total: number,
+  pageSize: number = CATALOG_PAGE_SIZE
+): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  const safeSize = Number.isFinite(pageSize)
+    ? Math.max(1, Math.floor(pageSize))
+    : CATALOG_PAGE_SIZE;
+  return Math.ceil(total / safeSize);
+}
+
+/**
+ * Clamp a requested page into [1, totalPages]. With no results the
+ * only sensible page is 1 (the empty state), never page 0 or a
+ * page past the end left over from a previous, wider filter.
+ */
+export function clampCatalogPage(
+  page: number,
+  total: number,
+  pageSize: number = CATALOG_PAGE_SIZE
+): number {
+  const pages = catalogTotalPages(total, pageSize);
+  const safePage = Number.isFinite(page) ? Math.max(1, Math.floor(page)) : 1;
+  return pages === 0 ? 1 : Math.min(safePage, pages);
+}

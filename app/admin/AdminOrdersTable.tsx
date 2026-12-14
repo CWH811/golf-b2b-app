@@ -3,6 +3,12 @@
 import { useState, type ChangeEvent } from 'react';
 import type { AdminOrderSummary } from '@/src/lib/types/admin';
 import { VALID_ORDER_STATUSES, type OrderStatus } from '@/src/lib/types/orders';
+import {
+  ESTIMATED_PRICE_SHORT_LABEL,
+  ESTIMATED_TOTAL_LABEL,
+  FINAL_PRICE_NOTE,
+  formatMoney,
+} from '@/lib/pricing';
 
 type OrdersTableProps = {
   orders: AdminOrderSummary[];
@@ -71,7 +77,11 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
 
       <div className="border-b border-white/10 px-5 py-4">
         <h2 className="text-lg font-semibold text-white">Incoming Orders</h2>
-        <p className="mt-1 text-sm text-slate-400">A consolidated view of orders submitted by customers and the items requested.</p>
+        <p className="mt-1 text-sm text-slate-400">
+          A consolidated view of orders submitted by customers and the items
+          requested. Totals are estimates at distributor list price.{' '}
+          {FINAL_PRICE_NOTE}
+        </p>
       </div>
       <div className="overflow-x-auto">
         {loading ? (
@@ -104,7 +114,10 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
                     </div>
                     {typeof order.total === 'number' ? (
                       <div className="mt-1 font-semibold text-white">
-                        ${order.total.toFixed(2)}
+                        <span className="mr-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          {ESTIMATED_TOTAL_LABEL}
+                        </span>
+                        {formatMoney(order.total)}
                       </div>
                     ) : null}
                   </td>
@@ -151,7 +164,8 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
                     <div className="space-y-1">
                       {order.order_items.map((item) => (
                         <div key={`${order.id}-${item.sku}`} className="text-sm">
-                          {item.sku} × {item.quantity} • ${item.price_at_purchase}
+                          {item.sku} × {item.quantity} • {ESTIMATED_PRICE_SHORT_LABEL}{' '}
+                        {formatMoney(item.price_at_purchase)}
                         </div>
                       ))}
                     </div>

@@ -2,15 +2,19 @@
 // import preview, and the admin catalog API route (server-side
 // re-validation — client validation is never trusted).
 //
-// Pricing model (Colin, 2026-12-12): distributors (Standard Golf and
-// Par Aide) supply price lists; Colin's cost markup is TBD. So every
-// product stores the distributor `list_price` separately from the
-// customer-facing `sell_price`. Imported products load HIDDEN
-// (`is_visible = false`, no sell price) and only become
-// customer-visible once an admin sets a sell price and flips them
-// visible. `base_price` is the legacy column kept as a mirror of
-// `sell_price` by a database trigger (see the Step 2 migration) so
-// older code paths (scanner, cart) keep working.
+// Pricing model (Colin, final): NO markups and NO reseller cost
+// prices in GCore. Distributors (Standard Golf and Par Aide) supply
+// price lists; the customer-facing `sell_price` is set equal to the
+// distributor LIST price and shown as an ESTIMATE (see lib/pricing).
+// Southern Links sets the actual price internally when Colin sends
+// them the order, then orders from the distributor. The distributor
+// `list_price` itself lives in the admin-only side table. Imported
+// products load HIDDEN (`is_visible = false`, no sell price) and
+// only become customer-visible once a sell price (= list price) is
+// set and they are flipped visible. `base_price` is the legacy
+// column kept as a mirror of `sell_price` by a database trigger
+// (see the Step 2 migration) so older code paths (scanner, cart)
+// keep working.
 
 export const KNOWN_SUPPLIERS = ['Standard Golf', 'Par Aide'] as const;
 
@@ -22,9 +26,9 @@ export interface CatalogProduct {
   supplier?: string | null;
   /** Legacy mirror of sell_price; do not use for display decisions. */
   base_price?: number | null;
-  /** Distributor list/retail price. Never shown as the sell price. */
+  /** Distributor list price (admin-only side table). */
   list_price?: number | null;
-  /** Customer-facing price. Null until Colin's markup is applied. */
+  /** Customer-facing ESTIMATE (= list price). Null until priced. */
   sell_price?: number | null;
   image_url?: string | null;
   status?: string | null;
@@ -47,7 +51,21 @@ export function isCustomerVisible(product: CatalogProduct): boolean {
   );
 }
 
-/** Customer-facing price, or null when the product must not be sold. */
+/**
+ * PostgREST .or() filter for "not archived" that also keeps
+ * NULL-status rows. Null status is legacy-active everywhere else
+ * (RLS, create_order RPC, scanner, isCustomerVisible above all
+ * coalesce/treat it as active), but a plain .neq('status',
+ * 'archived') drops those rows because NULL comparisons are never
+ * true. Customer-facing product queries must use this instead so
+ * list, count, and filter chips describe the same set as the
+ * detail page and ordering. Separate .or() calls are ANDed by
+ * PostgREST, so this composes with the per-term search filters.
+ */
+export const CATALOG_NOT_ARCHIVED_OR_FILTER =
+  'status.is.null,status.neq.archived';
+
+/** Customer-facing estimated price, or null when not sellable. */
 export function customerPrice(product: CatalogProduct): number | null {
   return isCustomerVisible(product) ? (product.sell_price as number) : null;
 }
@@ -74,7 +92,9 @@ export function filterCatalogProducts<T extends CatalogProduct>(
   });
 }
 
-export function catalogCategories(products: CatalogProduct[]): string[] {
+export function catalogCategories(
+  products: readonly { category?: string | null }[]
+): string[] {
   const categories = new Set<string>();
   for (const product of products) {
     if (product.category?.trim()) categories.add(product.category.trim());
@@ -82,12 +102,99 @@ export function catalogCategories(products: CatalogProduct[]): string[] {
   return [...categories].sort((a, b) => a.localeCompare(b));
 }
 
-export function catalogSuppliers(products: CatalogProduct[]): string[] {
+export function catalogSuppliers(
+  products: readonly { supplier?: string | null }[]
+): string[] {
   const suppliers = new Set<string>();
   for (const product of products) {
     if (product.supplier?.trim()) suppliers.add(product.supplier.trim());
   }
   return [...suppliers].sort((a, b) => a.localeCompare(b));
+}
+
+export interface CatalogFilterOptions {
+  categories: string[];
+  suppliers: string[];
+}
+
+/**
+ * Parse the catalog_filter_options RPC payload ({categories,
+ * suppliers} distinct values for the visible catalog). Returns null
+ * for anything malformed so the caller can fall back to the chunked
+ * column-only fetch instead of rendering empty filter chips.
+ */
+export function parseCatalogFilterOptions(
+  payload: unknown
+): CatalogFilterOptions | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  const clean = (value: unknown): string[] | null => {
+    if (!Array.isArray(value)) return null;
+    const values = new Set<string>();
+    for (const entry of value) {
+      if (typeof entry !== 'string') return null;
+      if (entry.trim()) values.add(entry.trim());
+    }
+    return [...values].sort((a, b) => a.localeCompare(b));
+  };
+  const categories = clean(record.categories);
+  const suppliers = clean(record.suppliers);
+  if (categories === null || suppliers === null) return null;
+  return { categories, suppliers };
+}
+
+/**
+ * Build filter-chip options from the chunked fallback fetch used
+ * when the catalog_filter_options RPC is unavailable. Returns null
+ * on error — fetchAllPages returns the rows gathered before the
+ * failure, and building chips from that partial set would silently
+ * offer an incomplete filter list. The caller degrades to no chips
+ * (search and pagination still work) and logs the error instead.
+ */
+export function catalogFilterOptionsFromFallback(result: {
+  data: readonly { category?: string | null; supplier?: string | null }[];
+  error: { message: string } | null;
+}): CatalogFilterOptions | null {
+  if (result.error) return null;
+  return {
+    categories: catalogCategories(result.data),
+    suppliers: catalogSuppliers(result.data),
+  };
+}
+
+/** Cap on search terms, bounding the .or() params one query sends. */
+export const MAX_CATALOG_SEARCH_TERMS = 8;
+
+/**
+ * Split a catalog search into server-safe terms. PostgREST `or`
+ * filter syntax reserves , ( ) and " (value quoting) and ilike
+ * reserves % _ \ plus * (PostgREST's wildcard alias for %), so
+ * those characters can never reach the query — they become term
+ * breaks. At most MAX_CATALOG_SEARCH_TERMS terms are kept. Each
+ * term is ANDed server-side (one .or() per term), which keeps
+ * multi-term search correct under server-side pagination: the exact
+ * count and the page rows come from the same filtered set, with no
+ * client-side narrowing that would desync page math.
+ */
+export function catalogSearchTerms(query: string): string[] {
+  return query
+    .replace(/[%_,()\\*"]/g, ' ')
+    .split(/\s+/)
+    .map((term) => term.trim())
+    .filter(Boolean)
+    .slice(0, MAX_CATALOG_SEARCH_TERMS);
+}
+
+/** PostgREST .or() filter matching one search term in any field. */
+export function catalogSearchOrFilter(term: string): string {
+  const pattern = `%${term}%`;
+  return [
+    `name.ilike.${pattern}`,
+    `sku.ilike.${pattern}`,
+    `description.ilike.${pattern}`,
+    `category.ilike.${pattern}`,
+    `supplier.ilike.${pattern}`,
+  ].join(',');
 }
 
 // ── Import parsing + validation ─────────────────────────────────────
@@ -256,7 +363,7 @@ export function validateCatalogRows(rawRows: unknown[]): CatalogValidationResult
     if (listPrice === null && sell.price === null) {
       warnings.push({ row: rowNumber, sku, message: 'No list or sell price; loads hidden' });
     } else if (sell.price === null || sell.price === 0) {
-      warnings.push({ row: rowNumber, sku, message: 'No sell price yet; loads hidden until markup is set' });
+      warnings.push({ row: rowNumber, sku, message: 'No sell price yet; loads hidden until the estimate (list) price is set' });
     }
 
     const visibilitySpecified = item.is_visible !== undefined && item.is_visible !== null && item.is_visible !== '';

@@ -4,8 +4,8 @@
 // captures name, course/company, and phone; the account starts
 // 'pending' and cannot scan or order until an admin approves it.
 // Pending accounts MAY browse the visible catalog meanwhile (prices
-// are the public sell prices; org pricing only applies at order
-// time, server-side). Disabled accounts lose scan/order too.
+// shown are distributor list prices labeled as estimates — see
+// lib/pricing). Disabled accounts lose scan/order too.
 // The database enforces all of this (profiles RLS + guard trigger,
 // assert_can_order in create_order, is_approved() in the scan
 // route); this module is the shared client/API vocabulary so the

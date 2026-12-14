@@ -10,6 +10,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import type { ApprovalStatus } from '@/lib/profile';
 import type { OrderRollup } from '@/lib/customers';
+import {
+  ESTIMATED_PRICE_SHORT_LABEL,
+  formatMoney,
+} from '@/lib/pricing';
 
 export type AdminCustomer = {
   userId: string;
@@ -57,8 +61,8 @@ function OrderHistory({ rollup }: { rollup: OrderRollup }) {
   return (
     <div className="space-y-1">
       <p className="text-xs text-slate-400">
-        {rollup.orderCount} order{rollup.orderCount === 1 ? '' : 's'} · $
-        {rollup.totalSpent.toFixed(2)} total · last{' '}
+        {rollup.orderCount} order{rollup.orderCount === 1 ? '' : 's'} ·{' '}
+        {formatMoney(rollup.totalSpent)} estimated total · last{' '}
         {formatDate(rollup.lastOrderAt)}
       </p>
       <ul className="space-y-0.5">
@@ -72,7 +76,9 @@ function OrderHistory({ rollup }: { rollup: OrderRollup }) {
             </span>
             <span>{formatDate(order.createdAt)}</span>
             <span className="uppercase">{order.status}</span>
-            <span>${order.total.toFixed(2)}</span>
+            <span>
+              {ESTIMATED_PRICE_SHORT_LABEL} {formatMoney(order.total)}
+            </span>
           </li>
         ))}
       </ul>

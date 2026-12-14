@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAdminUser, isOwnerUser } from '../auth';
 import { logAdminAction } from '../auditLog';
 import { logger } from '@/lib/logger';
+import { fetchAllPages } from '@/lib/pagination';
 import {
   catalogRowsFromJson,
   parseCatalogCsv,
@@ -12,7 +13,8 @@ import {
 // Step 2: import rows are re-validated server-side with the same
 // rules as the admin preview UI (lib/catalog). Distributor files
 // carry list_price only, so imported products load hidden with no
-// sell price until Colin's markup is set. A row can only arrive
+// sell price until the estimate (= list price, no markup) is set.
+// A row can only arrive
 // visible when it explicitly requests it AND has a sell price;
 // the database trigger enforces the same invariant.
 
@@ -62,26 +64,38 @@ export async function GET() {
 
     // Admins see everything, including hidden and archived rows
     // (RLS admin override), so archived products can be reactivated
-    // and hidden imports can be priced and published.
-    const { data: products, error: productsError } = await supabase
-      .from('products')
-      .select(
-        'sku, name, description, category, supplier, base_price, sell_price, image_url, quantity_on_hand, status, is_visible'
-      )
-      .order('name', { ascending: true })
-      .range(0, 9999);
+    // and hidden imports can be priced and published. Both reads
+    // page through fetchAllPages: ~3,090 products would otherwise
+    // silently truncate at PostgREST's 1000-row max-rows cap, and
+    // the admin table (and its search) would miss most of the
+    // catalog. Stable ORDER BY (name, then sku) keeps pages exact.
+    const { data: products, error: productsError } = await fetchAllPages(
+      (from, to) =>
+        supabase
+          .from('products')
+          .select(
+            'sku, name, description, category, supplier, base_price, sell_price, image_url, quantity_on_hand, status, is_visible'
+          )
+          .order('name', { ascending: true })
+          .order('sku', { ascending: true })
+          .range(from, to)
+    );
 
     if (productsError) {
-      throw productsError;
+      throw new Error(productsError.message);
     }
 
     // List prices are admin-only (product_list_prices RLS).
-    const { data: listPrices, error: listPriceError } = await supabase
-      .from('product_list_prices')
-      .select('sku, list_price')
-      .range(0, 9999);
+    const { data: listPrices, error: listPriceError } = await fetchAllPages(
+      (from, to) =>
+        supabase
+          .from('product_list_prices')
+          .select('sku, list_price')
+          .order('sku', { ascending: true })
+          .range(from, to)
+    );
     if (listPriceError) {
-      throw listPriceError;
+      throw new Error(listPriceError.message);
     }
     const listPriceBySku = new Map(
       (listPrices ?? []).map((row) => [row.sku, row.list_price])

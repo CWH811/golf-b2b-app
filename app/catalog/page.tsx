@@ -4,8 +4,18 @@
 // filters. Only customer-visible products with a sell price are
 // shown — enforced by RLS in the database and re-checked here with
 // isCustomerVisible() so a misconfigured row can never render.
+//
+// Estimate pricing: sell_price is the distributor list price and is
+// shown as an estimate (lib/pricing); Southern Links confirms the
+// final price before fulfillment. No markups in GCore.
+//
+// Pagination: the visible catalog is ~3,090 products, far past
+// PostgREST's 1000-row max-rows cap, so results page server-side
+// (CATALOG_PAGE_SIZE per page, exact total count). Search and the
+// category/supplier filters run in the same query, across the full
+// visible set — never just the loaded page.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Search, ShoppingCart } from "lucide-react";
@@ -15,13 +25,27 @@ import { BottomNav } from "@/components/BottomNav";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
-  catalogCategories,
-  catalogSuppliers,
+  CATALOG_NOT_ARCHIVED_OR_FILTER,
+  catalogFilterOptionsFromFallback,
+  catalogSearchOrFilter,
+  catalogSearchTerms,
   customerPrice,
-  filterCatalogProducts,
   isCustomerVisible,
+  parseCatalogFilterOptions,
   type CatalogProduct,
 } from "@/lib/catalog";
+import {
+  CATALOG_PAGE_SIZE,
+  catalogPageRange,
+  catalogTotalPages,
+  clampCatalogPage,
+  fetchAllPages,
+} from "@/lib/pagination";
+import {
+  ESTIMATE_PRICING_NOTE,
+  ESTIMATED_PRICE_LABEL,
+  formatMoney,
+} from "@/lib/pricing";
 
 const concreteStyle = {
   backgroundColor: "#161719",
@@ -39,23 +63,59 @@ export default function CatalogPage() {
   const [category, setCategory] = useState<string | null>(null);
   const [supplier, setSupplier] = useState<string | null>(null);
   const [addedSku, setAddedSku] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
 
-  // Filter values for the chips, from a lightweight column-only
-  // fetch (visible products only, enforced by RLS + filters).
-  const [filterSource, setFilterSource] = useState<CatalogProduct[]>([]);
+  // Filter chips come from the catalog_filter_options RPC (distinct
+  // category/supplier over the visible catalog), so they never
+  // depend on loading every product. Until that migration is
+  // applied the RPC errors and we fall back to a chunked,
+  // column-only fetch that pages past the 1000-row cap — same
+  // values, just more requests. Either way the chips cover the
+  // full visible set, not the first 1000 rows.
+  const [categories, setCategories] = useState<string[]>([]);
+  const [suppliers, setSuppliers] = useState<string[]>([]);
   useEffect(() => {
     let cancelled = false;
     async function loadFilters() {
-      const { data } = await supabase
-        .from("products")
-        .select("sku, name, category, supplier, sell_price, is_visible, status")
-        .eq("is_visible", true)
-        .gt("sell_price", 0)
-        .neq("status", "archived")
-        .range(0, 9999);
-      if (!cancelled) {
-        setFilterSource(((data ?? []) as CatalogProduct[]).filter(isCustomerVisible));
+      const { data, error: rpcError } = await supabase.rpc(
+        "catalog_filter_options"
+      );
+      const options = rpcError ? null : parseCatalogFilterOptions(data);
+      if (options) {
+        if (!cancelled) {
+          setCategories(options.categories);
+          setSuppliers(options.suppliers);
+        }
+        return;
       }
+      const fallback = await fetchAllPages((from, to) =>
+        supabase
+          .from("products")
+          .select("category, supplier")
+          .eq("is_visible", true)
+          .gt("sell_price", 0)
+          // Null status is legacy-active; .neq would drop those
+          // rows (see CATALOG_NOT_ARCHIVED_OR_FILTER).
+          .or(CATALOG_NOT_ARCHIVED_OR_FILTER)
+          .order("sku", { ascending: true })
+          .range(from, to)
+      );
+      if (cancelled) return;
+      const fallbackOptions = catalogFilterOptionsFromFallback(fallback);
+      if (!fallbackOptions) {
+        // Partial rows would yield silently incomplete chips.
+        // Degrade to no chips — search/pagination still work.
+        console.error(
+          "Could not load catalog filter options:",
+          fallback.error?.message
+        );
+        setCategories([]);
+        setSuppliers([]);
+        return;
+      }
+      setCategories(fallbackOptions.categories);
+      setSuppliers(fallbackOptions.suppliers);
     }
     void loadFilters();
     return () => {
@@ -63,41 +123,57 @@ export default function CatalogPage() {
     };
   }, []);
 
-  // Server-side search/filter so the full catalog stays searchable
-  // past PostgREST's default 1000-row cap; results capped at 500
-  // with a refine-your-search note when truncated.
-  const [truncated, setTruncated] = useState(false);
+  // Server-side search/filter + pagination: one query carries the
+  // filters, the exact total count, and the current page's range,
+  // so counts and pages always describe the same filtered set.
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(async () => {
       setLoading(true);
+      const { from, to } = catalogPageRange(page, CATALOG_PAGE_SIZE);
       let request = supabase
         .from("products")
         .select(
-          "sku, name, description, category, supplier, sell_price, image_url, status, quantity_on_hand, is_visible"
+          "sku, name, description, category, supplier, sell_price, image_url, status, quantity_on_hand, is_visible",
+          { count: "exact" }
         )
         .eq("is_visible", true)
         .gt("sell_price", 0)
-        .neq("status", "archived");
+        // Null status is legacy-active; .neq would drop those rows
+        // from both the count and the page (see
+        // CATALOG_NOT_ARCHIVED_OR_FILTER). This .or() is ANDed with
+        // the per-term search .or() filters below.
+        .or(CATALOG_NOT_ARCHIVED_OR_FILTER);
       if (category) request = request.eq("category", category);
       if (supplier) request = request.eq("supplier", supplier);
-      const term = query.trim().replace(/[%_,()]/g, " ");
-      if (term) {
-        request = request.or(
-          `name.ilike.%${term}%,sku.ilike.%${term}%,description.ilike.%${term}%`
-        );
+      // One .or() per term: PostgREST ANDs them, so every term must
+      // match somewhere — the same semantics filterCatalogProducts
+      // used client-side, now correct under pagination.
+      for (const term of catalogSearchTerms(query)) {
+        request = request.or(catalogSearchOrFilter(term));
       }
-      const { data, error: queryError } = await request
+      const { data, count, error: queryError } = await request
         .order("name", { ascending: true })
-        .limit(501);
+        .order("sku", { ascending: true })
+        .range(from, to);
       if (cancelled) return;
       if (queryError) {
         setError("Could not load the catalog. Please try again.");
         setProducts([]);
+        setTotalCount(0);
       } else {
-        const rows = ((data ?? []) as CatalogProduct[]).filter(isCustomerVisible);
-        setTruncated(rows.length > 500);
-        setProducts(rows.slice(0, 500));
+        const total = count ?? 0;
+        const clamped = clampCatalogPage(page, total, CATALOG_PAGE_SIZE);
+        if (clamped !== page) {
+          // Filters narrowed past the current page; refetch on the
+          // last real page instead of showing an empty one.
+          setPage(clamped);
+          return;
+        }
+        setTotalCount(total);
+        setProducts(
+          ((data ?? []) as CatalogProduct[]).filter(isCustomerVisible)
+        );
         setError(null);
       }
       setLoading(false);
@@ -106,16 +182,12 @@ export default function CatalogPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, category, supplier]);
+  }, [query, category, supplier, page]);
 
-  const categories = useMemo(() => catalogCategories(filterSource), [filterSource]);
-  const suppliers = useMemo(() => catalogSuppliers(filterSource), [filterSource]);
-  // Server already filtered; local filter is a belt-and-suspenders
-  // re-check (multi-term queries narrow further client-side).
-  const visible = useMemo(
-    () => filterCatalogProducts(products, { query, category, supplier }),
-    [products, query, category, supplier]
-  );
+  const totalPages = catalogTotalPages(totalCount, CATALOG_PAGE_SIZE);
+  const rangeStart = totalCount === 0 ? 0 : (page - 1) * CATALOG_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(totalCount, page * CATALOG_PAGE_SIZE);
+  const hasFilters = Boolean(query.trim() || category || supplier);
 
   const handleAdd = (product: CatalogProduct) => {
     const price = customerPrice(product);
@@ -145,13 +217,17 @@ export default function CatalogPage() {
         <p className="mt-1 text-sm text-slate-400">
           Browse course supplies from Standard Golf and Par Aide, or search by name or part number.
         </p>
+        <p className="mt-1 text-xs text-slate-500">{ESTIMATE_PRICING_NOTE}</p>
 
         <div className="relative mt-5">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500" />
           <input
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPage(1);
+            }}
             placeholder="Search products or part numbers…"
             aria-label="Search catalog"
             className="w-full rounded-2xl border border-white/10 bg-black/60 py-3 pl-11 pr-4 text-white placeholder:text-slate-500 focus:border-[#39FF14]/50 focus:outline-none"
@@ -160,13 +236,23 @@ export default function CatalogPage() {
 
         {suppliers.length > 1 && (
           <div className="mt-4 flex flex-wrap gap-2">
-            <FilterChip label="All suppliers" active={supplier === null} onClick={() => setSupplier(null)} />
+            <FilterChip
+              label="All suppliers"
+              active={supplier === null}
+              onClick={() => {
+                setSupplier(null);
+                setPage(1);
+              }}
+            />
             {suppliers.map((name) => (
               <FilterChip
                 key={name}
                 label={name}
                 active={supplier === name}
-                onClick={() => setSupplier(supplier === name ? null : name)}
+                onClick={() => {
+                  setSupplier(supplier === name ? null : name);
+                  setPage(1);
+                }}
               />
             ))}
           </div>
@@ -174,21 +260,31 @@ export default function CatalogPage() {
 
         {categories.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
-            <FilterChip label="All categories" active={category === null} onClick={() => setCategory(null)} />
+            <FilterChip
+              label="All categories"
+              active={category === null}
+              onClick={() => {
+                setCategory(null);
+                setPage(1);
+              }}
+            />
             {categories.map((name) => (
               <FilterChip
                 key={name}
                 label={name}
                 active={category === name}
-                onClick={() => setCategory(category === name ? null : name)}
+                onClick={() => {
+                  setCategory(category === name ? null : name);
+                  setPage(1);
+                }}
               />
             ))}
           </div>
         )}
 
-        {truncated && (
-          <p className="mt-4 text-sm text-amber-300">
-            Showing the first 500 matches — refine your search to narrow it down.
+        {!loading && !error && totalCount > 0 && (
+          <p className="mt-4 text-sm text-slate-400">
+            Showing {rangeStart}–{rangeEnd} of {totalCount} products
           </p>
         )}
         <div className="mt-6 space-y-3">
@@ -196,11 +292,11 @@ export default function CatalogPage() {
             <p className="text-sm text-slate-400">Loading catalog…</p>
           ) : error ? (
             <p className="text-sm text-red-400">{error}</p>
-          ) : visible.length === 0 ? (
+          ) : products.length === 0 ? (
             <Card className="border border-white/10 bg-[#000000]/80 backdrop-blur-xl">
               <CardContent className="p-6 text-center">
                 <p className="text-sm text-slate-300">
-                  {filterSource.length === 0 && !query && !category && !supplier
+                  {!hasFilters
                     ? "No products are available to order yet. Check back soon, or scan a part to identify it."
                     : "No products match your search. Try a different part number or category."}
                 </p>
@@ -213,7 +309,7 @@ export default function CatalogPage() {
               </CardContent>
             </Card>
           ) : (
-            visible.map((product) => {
+            products.map((product) => {
               const price = customerPrice(product);
               return (
                 <Card
@@ -238,8 +334,11 @@ export default function CatalogPage() {
                       </p>
                     </div>
                     <div className="text-right">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        {ESTIMATED_PRICE_LABEL}
+                      </p>
                       <p className="text-lg font-bold text-[#39FF14]">
-                        {price !== null ? `$${price.toFixed(2)}` : "—"}
+                        {price !== null ? formatMoney(price) : "—"}
                       </p>
                       <Button
                         onClick={() => handleAdd(product)}
@@ -255,6 +354,32 @@ export default function CatalogPage() {
             })
           )}
         </div>
+
+        {totalPages > 1 && (
+          <div className="mt-6 flex items-center justify-between gap-3">
+            <Button
+              type="button"
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={loading || page <= 1}
+              className="h-10 bg-white/10 px-4 text-xs font-bold uppercase text-slate-200 hover:bg-white/20 disabled:opacity-50"
+            >
+              Previous
+            </Button>
+            <p className="text-sm text-slate-400">
+              Page {page} of {totalPages}
+            </p>
+            <Button
+              type="button"
+              onClick={() =>
+                setPage((current) => Math.min(totalPages, current + 1))
+              }
+              disabled={loading || page >= totalPages}
+              className="h-10 bg-white/10 px-4 text-xs font-bold uppercase text-slate-200 hover:bg-white/20 disabled:opacity-50"
+            >
+              Next
+            </Button>
+          </div>
+        )}
       </div>
 
       <BottomNav />

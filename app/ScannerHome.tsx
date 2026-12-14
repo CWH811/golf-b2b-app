@@ -16,6 +16,12 @@ import { BottomNav } from "@/components/BottomNav";
 import { ShoppingCart } from "lucide-react";
 import { useAccount } from "@/lib/use-account";
 import { scanUiState } from "@/lib/scan";
+import {
+  ESTIMATED_PRICE_LABEL,
+  ESTIMATED_TOTAL_LABEL,
+  FINAL_PRICE_NOTE,
+  formatMoney,
+} from "@/lib/pricing";
 
 type ScanResult = {
   match_found: boolean;
@@ -312,8 +318,14 @@ export default function ScannerPage() {
                       <p className="text-gray-400 text-sm mt-1">
                         SKU: {scanResult.product_details!.sku}
                       </p>
-                      <p className="text-[#39FF14] font-bold text-2xl mt-2">
-                        ${scanResult.product_details!.base_price.toFixed(2)}
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 mt-2">
+                        {ESTIMATED_PRICE_LABEL}
+                      </p>
+                      <p className="text-[#39FF14] font-bold text-2xl">
+                        {formatMoney(scanResult.product_details!.base_price)}
+                      </p>
+                      <p className="text-xs text-gray-500 mt-1">
+                        {FINAL_PRICE_NOTE}
                       </p>
                       <p className="text-xs text-gray-500 mt-2">
                         Confidence: {scanResult.confidence}%
@@ -391,8 +403,11 @@ export default function ScannerPage() {
                 <ShoppingCart className="w-5 h-5 text-[#39FF14]" />
                 <span className="text-white font-bold">{cartItems.length} items</span>
               </div>
+              <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">
+                {ESTIMATED_TOTAL_LABEL}
+              </p>
               <p className="text-[#39FF14] font-bold text-xl">
-                ${getTotal().toFixed(2)}
+                {formatMoney(getTotal())}
               </p>
               <Button
                 onClick={clearCart}

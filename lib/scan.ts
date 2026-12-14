@@ -3,7 +3,7 @@
 // The scan route used to stuff every visible SKU into the Gemini
 // prompt. That was fine for a handful of products and breaks down
 // at distributor-catalog scale (thousands of visible SKUs once
-// markup is set): huge prompts, slower and pricier calls, and a
+// estimate pricing is set): huge prompts, slower and pricier calls, and a
 // model picking from a list it cannot really read. Now:
 //
 //   - Small visible catalog (<= DIRECT_CATALOG_LIMIT): single pass,
@@ -27,7 +27,7 @@ export const DIRECT_CATALOG_LIMIT = MAX_SCAN_CANDIDATES;
 export interface ScanProduct {
   sku: string;
   name: string;
-  /** Sell price, kept under the legacy name for scanner/cart compat. */
+  /** Estimated (list) price, legacy name for scanner/cart compat. */
   base_price: number;
   category?: string | null;
   supplier?: string | null;

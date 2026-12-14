@@ -1,8 +1,9 @@
 // Step 5: public landing page for signed-out visitors at /.
 //
 // Copy rules (pilot stage, honest by design): no catalog-size or
-// price claims — the distributor catalog is loaded but products
-// stay hidden until sell prices are set — no customer names or
+// price claims — prices shown in the app are distributor list
+// prices labeled as estimates, with the final price confirmed by
+// Southern Links before fulfillment — no customer names or
 // testimonials, and no promises about response times. It says what
 // GCore is, who it is for, and exactly how a course gets access:
 // request an account, Arrowhead approves it, then order.
@@ -12,6 +13,7 @@ import Link from 'next/link';
 import { BookOpen, Camera, ClipboardCheck, Mail } from 'lucide-react';
 import { concreteStyle } from '@/lib/concrete';
 import { OPERATOR_LOCATION, OPERATOR_NAME, SUPPORT_EMAIL } from '@/lib/site';
+import { FINAL_PRICE_NOTE } from '@/lib/pricing';
 import { PublicFooter, PublicHeader } from './PublicChrome';
 
 const STEPS = [
@@ -33,7 +35,7 @@ const FEATURES = [
   {
     icon: BookOpen,
     title: 'Catalog ordering',
-    body: 'Course supplies sourced through our distributor relationships, including Standard Golf and Par Aide. We are stocking the pilot catalog now, and availability is confirmed on every order — if you need something you do not see, ask us.',
+    body: `Course supplies sourced through our distributor relationships, including Standard Golf and Par Aide. Catalog prices are distributor list prices shown as estimates. ${FINAL_PRICE_NOTE} Availability is also confirmed on every order — if you need something you do not see, ask us.`,
   },
   {
     icon: Camera,

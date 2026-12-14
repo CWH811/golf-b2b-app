@@ -221,7 +221,7 @@ export async function POST(request: Request) {
     // sessions to those rows; this filter also covers admin
     // sessions (which can read hidden rows) and pre-migration rows
     // that have no sell_price yet. base_price in the response is
-    // the sell price, kept for scanner/cart compatibility.
+    // the estimated (list) price, kept for scanner/cart compat.
     const productList: ScanProduct[] = ((products ?? []) as ProductRecord[])
       .filter(
         (product) =>
@@ -243,7 +243,7 @@ export async function POST(request: Request) {
       }));
 
     if (productList.length === 0) {
-      // Pilot reality: catalog loaded but hidden pending markup.
+      // Pilot reality: catalog loaded but hidden pending pricing.
       // Say so plainly instead of burning an AI call to match
       // against nothing.
       return noMatch(FRIENDLY.emptyCatalog);
@@ -314,7 +314,7 @@ Return ONLY a JSON object with these exact keys:
 
     const catalogContext = candidates
       .map((product) =>
-        `SKU: ${product.sku} | Name: ${product.name} | Price: $${product.base_price}` +
+        `SKU: ${product.sku} | Name: ${product.name} | Estimated price: $${product.base_price}` +
         (product.category ? ` | Category: ${product.category}` : '')
       )
       .join('\n');

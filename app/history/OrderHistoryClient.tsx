@@ -4,6 +4,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BottomNav } from '@/components/BottomNav';
 import type { OrderHistoryRecord, OrderStatus } from '@/src/lib/types/orders';
+import {
+  ESTIMATE_PRICING_NOTE,
+  ESTIMATED_PRICE_SHORT_LABEL,
+  ESTIMATED_TOTAL_LABEL,
+  formatEstimatedPrice,
+  formatMoney,
+} from '@/lib/pricing';
 
 const STATUS_COLORS: Record<OrderStatus, string> = {
   pending: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
@@ -64,7 +71,7 @@ export function OrderHistoryClient() {
       }
       showToast(
         data.orderNumber
-          ? `Reordered as ${data.orderNumber} — $${Number(data.total ?? 0).toFixed(2)} at current prices`
+          ? `Reordered as ${data.orderNumber} — ${ESTIMATED_TOTAL_LABEL.toLowerCase()} ${formatMoney(Number(data.total ?? 0))} at current estimated prices`
           : 'Order reordered — a new PO has been created'
       );
       await loadOrders();
@@ -98,6 +105,7 @@ export function OrderHistoryClient() {
             <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[#39FF14]">GCore</p>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-3xl">Order History</h1>
             <p className="mt-1 text-sm text-slate-400">Your past purchase orders and their current status.</p>
+            <p className="mt-1 text-xs text-slate-500">{ESTIMATE_PRICING_NOTE}</p>
           </div>
           <button
             type="button"
@@ -168,6 +176,11 @@ export function OrderHistoryClient() {
         {/* Order list */}
         {!loading && !error && orders.length > 0 && (
           <div className="space-y-4">
+            {orders.length >= 50 && (
+              <p className="text-xs text-slate-500">
+                Showing your 50 most recent orders.
+              </p>
+            )}
             {orders.map((order) => (
               <div
                 key={order.id}
@@ -202,7 +215,8 @@ export function OrderHistoryClient() {
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-lg font-bold text-white">${order.total.toFixed(2)}</p>
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{ESTIMATED_TOTAL_LABEL}</p>
+                      <p className="text-lg font-bold text-white">{formatMoney(order.total)}</p>
                       <p className="text-xs text-slate-400">{order.item_count} item{order.item_count !== 1 ? 's' : ''}</p>
                     </div>
                   </div>
@@ -220,10 +234,11 @@ export function OrderHistoryClient() {
                           </div>
                           <div className="text-right shrink-0">
                             <p className="text-slate-300">
-                              {item.quantity} × ${item.price_at_purchase.toFixed(2)}
+                              {item.quantity} × {formatEstimatedPrice(item.price_at_purchase)}
                             </p>
                             <p className="text-xs text-slate-500">
-                              ${(item.quantity * item.price_at_purchase).toFixed(2)}
+                              {ESTIMATED_PRICE_SHORT_LABEL}{' '}
+                              {formatMoney(item.quantity * item.price_at_purchase)}
                             </p>
                           </div>
                         </div>

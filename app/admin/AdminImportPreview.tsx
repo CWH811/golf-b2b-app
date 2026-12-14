@@ -5,10 +5,11 @@
 // lib/catalog) and shows counts, errors, warnings, and a row
 // preview. Nothing is written until the admin clicks Import, and
 // the server re-validates before upserting. Distributor files
-// carry list prices only, so products load hidden until a sell
-// price (Colin's markup) is set.
+// carry list prices only, so products load hidden until the
+// customer-facing estimate (= list price, no markup) is set.
 
 import { useState } from 'react';
+import { ADMIN_ESTIMATE_PRICE_LABEL } from '@/lib/pricing';
 import {
   catalogRowsFromJson,
   parseCatalogCsv,
@@ -72,7 +73,7 @@ export function AdminImportPreview({ onImported, visibleSkus = [] }: ImportPrevi
       setMessage(
         `Imported ${data.imported ?? 0} catalog rows` +
           (data.rejected ? `, ${data.rejected} rejected by the server` : '') +
-          '. Imported products stay hidden until a sell price is set and they are made visible.'
+          '. Imported products stay hidden until an estimate (list) price is set and they are made visible.'
       );
       setPreview(null);
       setFileName(null);
@@ -98,8 +99,8 @@ export function AdminImportPreview({ onImported, visibleSkus = [] }: ImportPrevi
       <h3 className="mt-3 text-xl font-semibold text-white">Bulk import with preview</h3>
       <p className="mt-2 text-sm text-slate-400">
         Choose a CSV or JSON catalog file to preview and validate it before anything is
-        written. Distributor list prices load hidden — set a sell price per product before
-        customers can see it.
+        written. Distributor list prices load hidden — set the estimate (list) price
+        per product before customers can see it.
       </p>
       <label className="mt-5 flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#161719] px-4 py-8 text-center text-sm text-slate-300 transition hover:border-[#39FF14]/40 hover:text-white">
         <span className="text-lg font-semibold text-white">
@@ -158,7 +159,7 @@ export function AdminImportPreview({ onImported, visibleSkus = [] }: ImportPrevi
                     <th className="px-3 py-2 font-medium">Name</th>
                     <th className="px-3 py-2 font-medium">Supplier</th>
                     <th className="px-3 py-2 font-medium">List</th>
-                    <th className="px-3 py-2 font-medium">Sell</th>
+                    <th className="px-3 py-2 font-medium">{ADMIN_ESTIMATE_PRICE_LABEL}</th>
                     <th className="px-3 py-2 font-medium">Visible</th>
                   </tr>
                 </thead>

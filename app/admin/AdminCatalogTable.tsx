@@ -2,6 +2,11 @@
 
 import { useState } from 'react';
 import type { AdminCatalogRecord, CatalogStatus } from '@/src/lib/types/admin';
+import {
+  ADMIN_ESTIMATE_PRICE_LABEL,
+  FINAL_PRICE_NOTE,
+  formatMoney,
+} from '@/lib/pricing';
 
 type CatalogTableProps = {
   catalog: AdminCatalogRecord[];
@@ -166,9 +171,10 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
       <div className="border-b border-white/10 px-5 py-4">
         <h2 className="text-lg font-semibold text-white">Master Catalog</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Distributor list price vs. your sell price. Products stay hidden from customers
-          until a sell price is set and Visible is on. Archived products remain listed here
-          so they can be reactivated.
+          Distributor list price vs. the customer-facing estimate (sell_price, set
+          equal to list — no markups in GCore). {FINAL_PRICE_NOTE} Products stay
+          hidden from customers until an estimate price is set and Visible is on.
+          Archived products remain listed here so they can be reactivated.
         </p>
       </div>
       <div className="overflow-x-auto">
@@ -190,7 +196,7 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                 <th className="px-5 py-3 font-medium">Name</th>
                 <th className="px-5 py-3 font-medium">Supplier</th>
                 <th className="px-5 py-3 font-medium">List Price</th>
-                <th className="px-5 py-3 font-medium">Sell Price</th>
+                <th className="px-5 py-3 font-medium">{ADMIN_ESTIMATE_PRICE_LABEL}</th>
                 <th className="px-5 py-3 font-medium">Visible</th>
                 <th className="px-5 py-3 font-medium">In Stock</th>
                 <th className="px-5 py-3 font-medium">Status</th>
@@ -279,10 +285,10 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                       <td className="px-5 py-3 text-slate-200">{item.name}</td>
                       <td className="px-5 py-3 text-slate-300">{item.supplier ?? '—'}</td>
                       <td className="px-5 py-3 text-slate-300">
-                        {item.list_price != null ? `$${item.list_price}` : '—'}
+                        {item.list_price != null ? formatMoney(item.list_price) : '—'}
                       </td>
                       <td className="px-5 py-3 text-slate-300">
-                        {item.sell_price != null ? `$${item.sell_price}` : 'Not set'}
+                        {item.sell_price != null ? formatMoney(item.sell_price) : 'Not set'}
                       </td>
                       <td className="px-5 py-3">
                         <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide ${

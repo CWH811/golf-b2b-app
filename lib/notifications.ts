@@ -16,6 +16,12 @@
 
 import { logger } from '@/lib/logger';
 import type { CreatedOrderLine } from '@/lib/orders';
+import {
+  ESTIMATE_PRICING_NOTE,
+  ESTIMATED_PRICE_SHORT_LABEL,
+  formatEstimatedTotal,
+  formatMoney,
+} from '@/lib/pricing';
 
 export type OrderNotificationKind =
   | 'new_order_admin'
@@ -77,10 +83,6 @@ export function isEmailProviderConfigured(env: Env = process.env): boolean {
   return Boolean(env.RESEND_API_KEY?.trim() && env.NOTIFY_FROM_EMAIL?.trim());
 }
 
-function formatMoney(amount: number): string {
-  return `$${amount.toFixed(2)}`;
-}
-
 function lineItemsText(items: CreatedOrderLine[]): string {
   if (items.length === 0) {
     return '(no line items recorded)';
@@ -88,7 +90,7 @@ function lineItemsText(items: CreatedOrderLine[]): string {
   return items
     .map(
       (item) =>
-        `- ${item.name || item.sku} (${item.sku}) x ${item.quantity} @ ${formatMoney(item.price_at_purchase)} = ${formatMoney(item.line_total)}`
+        `- ${item.name || item.sku} (${item.sku}) x ${item.quantity} @ ${ESTIMATED_PRICE_SHORT_LABEL} ${formatMoney(item.price_at_purchase)} = ${ESTIMATED_PRICE_SHORT_LABEL} ${formatMoney(item.line_total)}`
     )
     .join('\n');
 }
@@ -121,7 +123,8 @@ export function buildNewOrderNotifications(
     '',
     lineItemsText(context.items),
     '',
-    `Total: ${formatMoney(context.total)}`,
+    formatEstimatedTotal(context.total),
+    ESTIMATE_PRICING_NOTE,
     ...checkoutFieldsText(context),
   ];
 
@@ -129,7 +132,7 @@ export function buildNewOrderNotifications(
     {
       kind: 'new_order_admin',
       recipient: orderNotifyEmail(env),
-      subject: `[GCore] New order ${context.orderNumber} — ${formatMoney(context.total)} from ${customer}`,
+      subject: `[GCore] New order ${context.orderNumber} — est. ${formatMoney(context.total)} from ${customer}`,
       text: adminLines.join('\n'),
     },
   ];
@@ -140,7 +143,8 @@ export function buildNewOrderNotifications(
       '',
       lineItemsText(context.items),
       '',
-      `Total: ${formatMoney(context.total)}`,
+      formatEstimatedTotal(context.total),
+      ESTIMATE_PRICING_NOTE,
       ...checkoutFieldsText(context),
       '',
       'We will follow up when your order status changes.',
@@ -148,7 +152,7 @@ export function buildNewOrderNotifications(
     notifications.push({
       kind: 'order_confirmation',
       recipient: context.customerEmail,
-      subject: `GCore order ${context.orderNumber} confirmed — ${formatMoney(context.total)}`,
+      subject: `GCore order ${context.orderNumber} confirmed — est. ${formatMoney(context.total)}`,
       text: customerLines.join('\n'),
     });
   }
@@ -168,7 +172,8 @@ export function buildStatusNotification(
     '',
     lineItemsText(context.items),
     '',
-    `Total: ${formatMoney(context.total)}`,
+    formatEstimatedTotal(context.total),
+    ESTIMATE_PRICING_NOTE,
     ...checkoutFieldsText(context),
   ];
   return {

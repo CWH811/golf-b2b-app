@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { OPERATOR_LOCATION, OPERATOR_NAME, SUPPORT_EMAIL } from '@/lib/site';
+import { FINAL_PRICE_NOTE } from '@/lib/pricing';
 import { LegalPage, LegalSection } from '../LegalPage';
 
 export const metadata: Metadata = {
@@ -36,12 +37,19 @@ export default function TermsPage() {
           or notes you add. There is no online payment in GCore today:
           after you order, we confirm availability, final pricing, payment,
           and delivery with you directly, and your order status in the app
-          reflects where things stand. Catalog prices shown to approved
-          accounts are the prices we intend to charge, but an order is only
-          final once we have confirmed it with you — if something is out of
-          stock or priced incorrectly in the catalog, we will tell you
-          before anything ships rather than substitute or charge you
-          silently.
+          reflects where things stand. An order is only final once we have
+          confirmed it with you — if something is out of stock, we will
+          tell you before anything ships rather than substitute or charge
+          you silently.
+        </p>
+        <p>
+          Prices shown in GCore — in the catalog, scanner, cart, order
+          confirmations, and order history — are distributor list prices
+          shown as estimates, not final prices. Line totals and order
+          totals are estimated totals based on those list prices.{' '}
+          {FINAL_PRICE_NOTE} The final price for an order may differ from
+          the estimate, and we will confirm it with you before the order
+          is fulfilled.
         </p>
         <p>
           The photo scanner suggests catalog matches; it can be wrong, and

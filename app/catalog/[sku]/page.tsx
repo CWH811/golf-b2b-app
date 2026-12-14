@@ -14,6 +14,11 @@ import { BottomNav } from "@/components/BottomNav";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { customerPrice, isCustomerVisible, type CatalogProduct } from "@/lib/catalog";
+import {
+  ESTIMATE_PRICING_NOTE,
+  ESTIMATED_PRICE_LABEL,
+  formatMoney,
+} from "@/lib/pricing";
 
 const concreteStyle = {
   backgroundColor: "#161719",
@@ -118,9 +123,17 @@ export default function CatalogProductPage() {
               <p className="text-xs text-slate-500">
                 {(product.quantity_on_hand ?? 0) > 0 ? "In stock" : "Available to order"}
               </p>
-              <p className="text-3xl font-bold text-[#39FF14]">
-                {price !== null ? `$${price.toFixed(2)}` : "—"}
-              </p>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                  {ESTIMATED_PRICE_LABEL}
+                </p>
+                <p className="text-3xl font-bold text-[#39FF14]">
+                  {price !== null ? formatMoney(price) : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {ESTIMATE_PRICING_NOTE}
+                </p>
+              </div>
               <div className="flex items-center gap-3">
                 <label className="text-sm text-slate-400" htmlFor="quantity">
                   Qty

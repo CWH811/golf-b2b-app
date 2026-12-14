@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { logger } from '@/lib/logger';
+import { priceOrderItems, type CatalogProduct } from '@/lib/catalog';
 
 type RawSourceOrder = {
   id: string;
@@ -66,6 +67,24 @@ export async function POST(
       return NextResponse.json({ error: 'Source order has no items to reorder' }, { status: 400 });
     }
 
+    // Reprice at current sell prices; items no longer visible or
+    // priced cannot be reordered (previously inserted at $0).
+    const { data: productRows, error: productsError } = await supabase
+      .from('products')
+      .select('sku, name, sell_price, is_visible, status')
+      .in('sku', [...new Set(sourceItems.map((item) => item.sku))]);
+    if (productsError) throw productsError;
+    const { items: pricedItems, unavailableSkus } = priceOrderItems(
+      sourceItems,
+      (productRows ?? []) as CatalogProduct[]
+    );
+    if (unavailableSkus.length > 0) {
+      return NextResponse.json(
+        { error: `Some items are no longer available to order: ${unavailableSkus.join(', ')}` },
+        { status: 400 }
+      );
+    }
+
     // Create the new order
     const { data: newOrder, error: orderError } = await supabase
       .from('orders')
@@ -78,11 +97,11 @@ export async function POST(
     }
 
     // Copy source items into the new order
-    const newOrderItems = sourceItems.map((item) => ({
+    const newOrderItems = pricedItems.map((item) => ({
       order_id: newOrder.id,
       sku: item.sku,
       quantity: item.quantity,
-      price_at_purchase: 0, // Re-captured at checkout; snapshot is handled by the order submission flow
+      price_at_purchase: item.price_at_purchase,
     }));
 
     const { error: itemsError } = await supabase
@@ -96,7 +115,7 @@ export async function POST(
     // Decrement stock for the reordered items too, same as a fresh
     // order submission — best-effort, never blocks the response.
     await Promise.all(
-      sourceItems.map((item) =>
+      pricedItems.map((item) =>
         supabase
           .rpc('decrement_product_stock', { p_sku: item.sku, p_qty: item.quantity })
           .then(({ error }) => {

@@ -189,6 +189,13 @@ export default function ScannerPage() {
           <span className="text-[1.35rem] font-black uppercase tracking-[0.28em] text-[#dbe8f4]">
             {isScanning ? "Scanning..." : "TAKE PHOTO"}
           </span>
+          <button
+            type="button"
+            onClick={() => router.push("/catalog")}
+            className="mt-2 block w-full text-xs font-bold uppercase tracking-[0.2em] text-slate-400 hover:text-[#39FF14]"
+          >
+            or browse the catalog
+          </button>
         </div>
       </div>
 
@@ -212,7 +219,15 @@ export default function ScannerPage() {
           </CardHeader>
           <CardContent className="space-y-4">
             {scanResult.error ? (
-              <p className="text-red-400 text-center text-sm">{scanResult.error}</p>
+              <div className="text-center">
+                <p className="text-red-400 text-sm">{scanResult.error}</p>
+                <Button
+                  onClick={() => router.push("/catalog")}
+                  className="w-full h-10 mt-4 bg-[#007BFF] text-white font-bold uppercase hover:bg-[#0062cc]"
+                >
+                  Search the catalog instead
+                </Button>
+              </div>
             ) : scanResult.match_found && scanResult.product_details ? (
               <>
                 <div className="text-center">
@@ -238,11 +253,25 @@ export default function ScannerPage() {
                 >
                   Add to Cart
                 </Button>
+                {scanResult.confidence < 85 && (
+                  <Button
+                    onClick={() => router.push("/catalog")}
+                    className="w-full h-10 bg-white/10 text-slate-200 font-bold uppercase hover:bg-white/20"
+                  >
+                    Not it? Search the catalog
+                  </Button>
+                )}
               </>
             ) : (
               <div className="text-center">
                 <p className="text-gray-400 text-sm">No match found.</p>
                 <p className="text-xs text-gray-500 mt-2">{scanResult.reasoning}</p>
+                <Button
+                  onClick={() => router.push("/catalog")}
+                  className="w-full h-10 mt-4 bg-[#007BFF] text-white font-bold uppercase hover:bg-[#0062cc]"
+                >
+                  Search the catalog instead
+                </Button>
               </div>
             )}
           </CardContent>

@@ -21,14 +21,26 @@ export type CatalogStatus = 'active' | 'archived';
 export type AdminCatalogRecord = {
   sku: string;
   name: string;
+  description?: string | null;
+  category?: string | null;
+  supplier?: string | null;
   base_price: number;
+  list_price?: number | null;
+  sell_price?: number | null;
+  image_url?: string | null;
   quantity_on_hand?: number;
   status?: CatalogStatus;
+  is_visible?: boolean;
 };
 
 export type AdminCatalogPatchPayload = {
   name?: string;
   base_price?: number;
+  list_price?: number | null;
+  sell_price?: number | null;
+  supplier?: string | null;
+  category?: string | null;
+  is_visible?: boolean;
   quantity_on_hand?: number;
   status?: CatalogStatus;
 };
@@ -36,7 +48,14 @@ export type AdminCatalogPatchPayload = {
 export type AdminCatalogPayloadItem = {
   sku?: string;
   name?: string;
+  supplier?: string;
+  category?: string;
+  description?: string;
+  list_price?: number;
+  sell_price?: number;
   base_price?: number;
   price?: number;
+  image_url?: string;
+  is_visible?: boolean;
   quantity_on_hand?: number;
 };

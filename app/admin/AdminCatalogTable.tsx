@@ -12,7 +12,13 @@ type CatalogTableProps = {
 
 export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: CatalogTableProps) {
   const [editingSku, setEditingSku] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<{ name: string; base_price: number; quantity_on_hand: number }>({ name: '', base_price: 0, quantity_on_hand: 0 });
+  const [editForm, setEditForm] = useState<{
+    name: string;
+    list_price: string;
+    sell_price: string;
+    is_visible: boolean;
+    quantity_on_hand: number;
+  }>({ name: '', list_price: '', sell_price: '', is_visible: false, quantity_on_hand: 0 });
   const [deletingSku, setDeletingSku] = useState<string | null>(null);
   const [confirmDeleteSku, setConfirmDeleteSku] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -26,30 +32,42 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
 
   const filtered = catalog.filter((item) =>
     item.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    item.name.toLowerCase().includes(searchQuery.toLowerCase())
+    item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (item.supplier ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (item.category ?? '').toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const startEditing = (item: AdminCatalogRecord) => {
     setEditingSku(item.sku);
     setEditForm({
       name: item.name,
-      base_price: item.base_price,
+      list_price: item.list_price != null ? String(item.list_price) : '',
+      sell_price: item.sell_price != null ? String(item.sell_price) : '',
+      is_visible: item.is_visible ?? false,
       quantity_on_hand: item.quantity_on_hand ?? 0,
     });
   };
 
   const cancelEditing = () => {
     setEditingSku(null);
-    setEditForm({ name: '', base_price: 0, quantity_on_hand: 0 });
+    setEditForm({ name: '', list_price: '', sell_price: '', is_visible: false, quantity_on_hand: 0 });
   };
 
   const handleSave = async (sku: string) => {
     setSaving(true);
     try {
+      const sellPrice = editForm.sell_price.trim() === '' ? null : Number(editForm.sell_price);
       const res = await fetch(`/api/admin/catalog/${encodeURIComponent(sku)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify({
+          name: editForm.name,
+          list_price: editForm.list_price.trim() === '' ? null : Number(editForm.list_price),
+          sell_price: sellPrice,
+          // Visibility requires a sell price (also DB-enforced).
+          is_visible: editForm.is_visible && sellPrice !== null && sellPrice > 0,
+          quantity_on_hand: editForm.quantity_on_hand,
+        }),
       });
       if (!res.ok) {
         const err = await res.json();
@@ -147,7 +165,11 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
 
       <div className="border-b border-white/10 px-5 py-4">
         <h2 className="text-lg font-semibold text-white">Master Catalog</h2>
-        <p className="mt-1 text-sm text-slate-400">Current product inventory and pricing available to the field team.</p>
+        <p className="mt-1 text-sm text-slate-400">
+          Distributor list price vs. your sell price. Products stay hidden from customers
+          until a sell price is set and Visible is on. Archived products remain listed here
+          so they can be reactivated.
+        </p>
       </div>
       <div className="overflow-x-auto">
         {loading ? (
@@ -166,7 +188,10 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
               <tr>
                 <th className="px-5 py-3 font-medium">SKU</th>
                 <th className="px-5 py-3 font-medium">Name</th>
-                <th className="px-5 py-3 font-medium">Base Price</th>
+                <th className="px-5 py-3 font-medium">Supplier</th>
+                <th className="px-5 py-3 font-medium">List Price</th>
+                <th className="px-5 py-3 font-medium">Sell Price</th>
+                <th className="px-5 py-3 font-medium">Visible</th>
                 <th className="px-5 py-3 font-medium">In Stock</th>
                 <th className="px-5 py-3 font-medium">Status</th>
                 <th className="px-5 py-3 font-medium">Actions</th>
@@ -186,13 +211,36 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                           className="w-full rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
                         />
                       </td>
+                      <td className="px-5 py-3 text-slate-300">{item.supplier ?? '—'}</td>
                       <td className="px-5 py-3">
                         <input
                           type="number"
                           step="0.01"
-                          value={editForm.base_price}
-                          onChange={(e) => setEditForm((f) => ({ ...f, base_price: parseFloat(e.target.value) || 0 }))}
+                          min="0"
+                          placeholder="—"
+                          value={editForm.list_price}
+                          onChange={(e) => setEditForm((f) => ({ ...f, list_price: e.target.value }))}
                           className="w-24 rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
+                        />
+                      </td>
+                      <td className="px-5 py-3">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="Not set"
+                          value={editForm.sell_price}
+                          onChange={(e) => setEditForm((f) => ({ ...f, sell_price: e.target.value }))}
+                          className="w-24 rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
+                        />
+                      </td>
+                      <td className="px-5 py-3">
+                        <input
+                          type="checkbox"
+                          checked={editForm.is_visible}
+                          onChange={(e) => setEditForm((f) => ({ ...f, is_visible: e.target.checked }))}
+                          aria-label="Visible to customers"
+                          className="h-4 w-4 accent-[#39FF14]"
                         />
                       </td>
                       <td className="px-5 py-3">
@@ -204,6 +252,7 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                           className="w-20 rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
                         />
                       </td>
+                      <td className="px-5 py-3 text-slate-400">{item.status ?? 'active'}</td>
                       <td className="px-5 py-3">
                         <div className="flex gap-2">
                           <button
@@ -228,7 +277,22 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                     <>
                       <td className="px-5 py-3 font-mono text-xs text-slate-400">{item.sku}</td>
                       <td className="px-5 py-3 text-slate-200">{item.name}</td>
-                      <td className="px-5 py-3 text-slate-300">${item.base_price}</td>
+                      <td className="px-5 py-3 text-slate-300">{item.supplier ?? '—'}</td>
+                      <td className="px-5 py-3 text-slate-300">
+                        {item.list_price != null ? `$${item.list_price}` : '—'}
+                      </td>
+                      <td className="px-5 py-3 text-slate-300">
+                        {item.sell_price != null ? `$${item.sell_price}` : 'Not set'}
+                      </td>
+                      <td className="px-5 py-3">
+                        <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide ${
+                          item.is_visible
+                            ? 'bg-[#39FF14]/10 text-[#39FF14] border-[#39FF14]/20'
+                            : 'bg-white/5 text-slate-400 border-white/10'
+                        }`}>
+                          {item.is_visible ? 'Visible' : 'Hidden'}
+                        </span>
+                      </td>
                       <td className="px-5 py-3">
                         <span className={`font-semibold ${(item.quantity_on_hand ?? 0) > 0 ? 'text-[#39FF14]' : 'text-red-400'}`}>
                           {item.quantity_on_hand ?? 0}

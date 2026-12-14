@@ -18,15 +18,17 @@ vi.mock('next/headers', () => ({
 const mockFrom = vi.fn();
 const mockSelect = vi.fn();
 const mockNeq = vi.fn();
+const mockRange = vi.fn();
 const mockGetUser = vi.fn();
 
-// The route calls: from('products').select('*').neq('status', 'archived')
+// The route calls: from('products').select(...).neq('status', 'archived').range(0, 9999)
 mockFrom.mockReturnValue({ select: mockSelect });
 mockSelect.mockReturnValue({ neq: mockNeq });
-mockNeq.mockResolvedValue({
+mockNeq.mockReturnValue({ range: mockRange });
+mockRange.mockResolvedValue({
   data: [
-    { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99 },
-    { sku: 'TEE-01', name: 'Pro Tees', base_price: 5.99 },
+    { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99, sell_price: 29.99, is_visible: true },
+    { sku: 'TEE-01', name: 'Pro Tees', base_price: 5.99, sell_price: 5.99, is_visible: true },
   ],
   error: null,
 });
@@ -73,10 +75,11 @@ describe('POST /api/scan', () => {
     vi.useRealTimers();
     mockFrom.mockReturnValue({ select: mockSelect });
     mockSelect.mockReturnValue({ neq: mockNeq });
-    mockNeq.mockResolvedValue({
+    mockNeq.mockReturnValue({ range: mockRange });
+    mockRange.mockResolvedValue({
       data: [
-        { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99 },
-        { sku: 'TEE-01', name: 'Pro Tees', base_price: 5.99 },
+        { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99, sell_price: 29.99, is_visible: true },
+        { sku: 'TEE-01', name: 'Pro Tees', base_price: 5.99, sell_price: 5.99, is_visible: true },
       ],
       error: null,
     });
@@ -305,5 +308,30 @@ describe('POST /api/scan', () => {
     expect(response.status).toBe(200);
     expect(body.timeout).toBe(true);
     expect(body.reasoning).toContain('timed out');
+  });
+});
+describe('POST /api/scan hidden products', () => {
+  it('never matches a hidden product even if the AI names it', async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: 'user-123' } }, error: null });
+    mockRange.mockResolvedValue({
+      data: [
+        { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99, sell_price: 29.99, is_visible: true },
+        { sku: 'HIDDEN-1', name: 'Hidden Distributor Item', base_price: 0, sell_price: null, is_visible: false },
+      ],
+      error: null,
+    });
+    mockGenerateContent.mockResolvedValue({
+      text: JSON.stringify({
+        match_found: true,
+        matched_sku: 'HIDDEN-1',
+        confidence: 97,
+        reasoning: 'Looks like the hidden item.',
+        low_light: false,
+      }),
+    });
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+    expect(body.match_found).toBe(false);
+    expect(body.product_details).toBeUndefined();
   });
 });

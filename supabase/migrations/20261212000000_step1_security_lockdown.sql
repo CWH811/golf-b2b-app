@@ -553,3 +553,9 @@ grant execute on function public.decrement_product_stock(text, integer) to authe
 
 comment on function public.decrement_product_stock(text, integer) is
   'Decrements stock only against the caller''s own order item (same SKU, quantity = p_qty, order < 15 minutes old), at most once per order item via public.stock_decrements. Authenticated-only.';
+
+-- Security Advisor cleanup (applied to production 2026-12-12): pin search_path
+-- on the updated_at trigger functions.
+alter function public.update_golf_cart_fleet_updated_at() set search_path = '';
+alter function public.update_products_updated_at() set search_path = '';
+alter function public.update_orders_updated_at() set search_path = '';

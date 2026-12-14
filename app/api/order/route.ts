@@ -3,6 +3,7 @@ import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { syncContactToGoHighLevel } from '@/lib/gohighlevel';
 import { logger } from '@/lib/logger';
+import { priceOrderItems, type CatalogProduct } from '@/lib/catalog';
 
 type OrderItemPayload = {
   sku: string;
@@ -46,6 +47,26 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Cart is empty" }, { status: 400 });
     }
 
+    // Server-side repricing: client-supplied prices are ignored.
+    // Only customer-visible products with a sell price can be
+    // ordered (RLS also hides the rest from customer sessions).
+    const requestedSkus = [...new Set(items.map((item) => item.sku))];
+    const { data: productRows, error: productsError } = await supabase
+      .from('products')
+      .select('sku, name, sell_price, is_visible, status')
+      .in('sku', requestedSkus);
+    if (productsError) throw productsError;
+    const { items: pricedItems, unavailableSkus } = priceOrderItems(
+      items,
+      (productRows ?? []) as CatalogProduct[]
+    );
+    if (unavailableSkus.length > 0) {
+      return NextResponse.json(
+        { error: `Some items are not available to order: ${unavailableSkus.join(', ')}` },
+        { status: 400 }
+      );
+    }
+
     const { data: order, error: orderError } = await supabase
       .from('orders')
       .insert([{ user_id: user.id, user_email: user.email ?? null, status: 'pending' }])
@@ -54,11 +75,11 @@ export async function POST(request: Request) {
 
     if (orderError) throw orderError;
 
-    const orderItems = items.map((item: OrderItemPayload) => ({
+    const orderItems = pricedItems.map((item) => ({
       order_id: order.id,
       sku: item.sku,
       quantity: item.quantity,
-      price_at_purchase: item.price
+      price_at_purchase: item.price_at_purchase
     }));
 
     const { error: itemsError } = await supabase
@@ -73,7 +94,7 @@ export async function POST(request: Request) {
     // logged but never block order submission — the order itself
     // already succeeded and stock can be reconciled by an admin.
     await Promise.all(
-      items.map((item) =>
+      pricedItems.map((item) =>
         supabase
           .rpc('decrement_product_stock', { p_sku: item.sku, p_qty: item.quantity })
           .then(({ error }) => {

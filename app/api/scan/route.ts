@@ -8,6 +8,9 @@ type ProductRecord = {
   sku: string;
   name: string;
   base_price: number;
+  sell_price?: number | null;
+  is_visible?: boolean | null;
+  status?: string | null;
 };
 
 type AIResult = {
@@ -113,12 +116,30 @@ export async function POST(request: Request) {
 
     const { data: products, error: dbError } = await supabase
       .from('products')
-      .select('*')
-      .neq('status', 'archived');
+      .select('sku, name, sell_price, is_visible, status')
+      .neq('status', 'archived')
+      .range(0, 9999);
 
     if (dbError) throw dbError;
 
-    const productList = (products ?? []) as ProductRecord[];
+    // Step 2: the scanner only ever matches customer-visible
+    // products with a sell price. RLS already restricts customer
+    // sessions to those rows; this filter also covers admin
+    // sessions (which can read hidden rows) and pre-migration rows
+    // that have no sell_price yet. base_price in the response is
+    // the sell price, kept for scanner/cart compatibility.
+    const productList = ((products ?? []) as ProductRecord[])
+      .filter(
+        (product) =>
+          product.is_visible === true &&
+          typeof product.sell_price === 'number' &&
+          product.sell_price > 0
+      )
+      .map((product) => ({
+        sku: product.sku,
+        name: product.name,
+        base_price: product.sell_price as number,
+      }));
     const catalogContext = productList.map((product) =>
       `SKU: ${product.sku} | Name: ${product.name} | Price: $${product.base_price}`
     ).join('\n');

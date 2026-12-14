@@ -2,93 +2,55 @@ import { NextResponse } from 'next/server';
 import { getAdminUser, isOwnerUser } from '../auth';
 import { logAdminAction } from '../auditLog';
 import { logger } from '@/lib/logger';
+import {
+  catalogRowsFromJson,
+  parseCatalogCsv,
+  validateCatalogRows,
+  type CatalogImportRow,
+} from '@/lib/catalog';
 
-type CatalogRecord = {
-  sku: string;
-  name: string;
-  base_price: number;
-};
+// Step 2: import rows are re-validated server-side with the same
+// rules as the admin preview UI (lib/catalog). Distributor files
+// carry list_price only, so imported products load hidden with no
+// sell price until Colin's markup is set. A row can only arrive
+// visible when it explicitly requests it AND has a sell price;
+// the database trigger enforces the same invariant.
 
-type CatalogPayloadItem = {
-  sku?: string;
-  name?: string;
-  base_price?: number;
-  price?: number;
-};
-
-function parseCsvLine(line: string): string[] {
-  const entries: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (char === '"') {
-      if (inQuotes && line[index + 1] === '"') {
-        current += '"';
-        index += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === ',' && !inQuotes) {
-      entries.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
+// Build an upsert row containing only fields the source row
+// actually specifies. Absent optional fields are omitted so a
+// reimport can never null curated data or un-price/hide a product
+// Colin already published; new rows get column defaults (hidden,
+// no sell price). list_price is NOT a products column — it lives
+// in the admin-only product_list_prices table.
+function toUpsertRow(row: CatalogImportRow): Record<string, string | number | boolean> {
+  const record: Record<string, string | number | boolean> = {
+    sku: row.sku,
+    name: row.name,
+  };
+  if (row.supplier !== null) record.supplier = row.supplier;
+  if (row.category !== null) record.category = row.category;
+  if (row.description !== null) record.description = row.description;
+  if (row.image_url !== null) record.image_url = row.image_url;
+  if (row.sell_price !== null) {
+    record.sell_price = row.sell_price;
+    record.base_price = row.sell_price; // legacy mirror; trigger enforces
   }
-
-  entries.push(current.trim());
-  return entries;
+  if (row.is_visible !== null) record.is_visible = row.is_visible;
+  return record;
 }
 
-function parseCsvCatalog(text: string): CatalogRecord[] {
-  const rows = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  if (rows.length < 2) {
-    return [];
+function groupBySignature(rows: CatalogImportRow[]): Record<string, string | number | boolean>[][] {
+  // PostgREST bulk upsert nulls columns missing from some rows in a
+  // batch, so rows are grouped by their exact column set.
+  const groups = new Map<string, Record<string, string | number | boolean>[]>();
+  for (const row of rows) {
+    const record = toUpsertRow(row);
+    const signature = Object.keys(record).sort().join(',');
+    const group = groups.get(signature) ?? [];
+    group.push(record);
+    groups.set(signature, group);
   }
-
-  const headers = parseCsvLine(rows[0]).map((header) => header.toLowerCase());
-  const records = rows.slice(1).map((row) => {
-    const values = parseCsvLine(row);
-    const item = Object.fromEntries(headers.map((header, index) => [header, values[index] ?? '']));
-
-    return {
-      sku: String(item.sku ?? item.id ?? '').trim(),
-      name: String(item.name ?? item.product_name ?? '').trim(),
-      base_price: Number(item.base_price ?? item.price ?? item.cost ?? 0),
-    };
-  });
-
-  return records.filter((record) => record.sku && record.name);
-}
-
-function normalizePayload(payload: unknown): CatalogRecord[] {
-  if (Array.isArray(payload)) {
-    return (payload as CatalogPayloadItem[])
-      .map((item) => ({
-        sku: String(item.sku ?? '').trim(),
-        name: String(item.name ?? '').trim(),
-        base_price: Number(item.base_price ?? item.price ?? 0),
-      }))
-      .filter((item) => item.sku && item.name);
-  }
-
-  if (payload && typeof payload === 'object') {
-    const record = payload as Record<string, unknown>;
-    if (Array.isArray(record.items)) {
-      return normalizePayload(record.items);
-    }
-    if (Array.isArray(record.catalog)) {
-      return normalizePayload(record.catalog);
-    }
-  }
-
-  return [];
+  return [...groups.values()];
 }
 
 export async function GET() {
@@ -98,23 +60,49 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    // Admins see everything, including hidden and archived rows
+    // (RLS admin override), so archived products can be reactivated
+    // and hidden imports can be priced and published.
     const { data: products, error: productsError } = await supabase
       .from('products')
-      .select('sku, name, base_price, quantity_on_hand, status')
-      .neq('status', 'archived')
-      .order('name', { ascending: true });
+      .select(
+        'sku, name, description, category, supplier, base_price, sell_price, image_url, quantity_on_hand, status, is_visible'
+      )
+      .order('name', { ascending: true })
+      .range(0, 9999);
 
     if (productsError) {
       throw productsError;
     }
 
-    return NextResponse.json({ catalog: (products ?? []).map((product) => ({
-      sku: product.sku,
-      name: product.name,
-      base_price: product.base_price,
-      quantity_on_hand: product.quantity_on_hand ?? 0,
-      status: product.status ?? 'active',
-    })) });
+    // List prices are admin-only (product_list_prices RLS).
+    const { data: listPrices, error: listPriceError } = await supabase
+      .from('product_list_prices')
+      .select('sku, list_price')
+      .range(0, 9999);
+    if (listPriceError) {
+      throw listPriceError;
+    }
+    const listPriceBySku = new Map(
+      (listPrices ?? []).map((row) => [row.sku, row.list_price])
+    );
+
+    return NextResponse.json({
+      catalog: (products ?? []).map((product) => ({
+        sku: product.sku,
+        name: product.name,
+        description: product.description ?? null,
+        category: product.category ?? null,
+        supplier: product.supplier ?? null,
+        base_price: product.base_price,
+        list_price: listPriceBySku.get(product.sku) ?? null,
+        sell_price: product.sell_price ?? null,
+        image_url: product.image_url ?? null,
+        quantity_on_hand: product.quantity_on_hand ?? 0,
+        status: product.status ?? 'active',
+        is_visible: product.is_visible ?? false,
+      })),
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to load catalog';
     logger.error('Failed to load admin catalog', { error: message });
@@ -130,40 +118,87 @@ export async function POST(request: Request) {
     }
 
     const contentType = request.headers.get('content-type') || '';
-    let catalog: CatalogRecord[] = [];
-
+    const body = await request.text();
+    let rawRows: unknown[] = [];
     if (contentType.includes('application/json')) {
-      const body = await request.text();
       try {
-        const parsed = JSON.parse(body);
-        catalog = normalizePayload(parsed);
+        rawRows = catalogRowsFromJson(JSON.parse(body));
       } catch {
-        catalog = [];
+        return NextResponse.json({ error: 'Request body is not valid JSON' }, { status: 400 });
       }
     } else {
-      const body = await request.text();
-      catalog = parseCsvCatalog(body);
+      rawRows = parseCatalogCsv(body);
     }
 
-    if (catalog.length === 0) {
+    if (rawRows.length === 0) {
       return NextResponse.json({ error: 'No catalog rows were provided' }, { status: 400 });
     }
 
-    const { data, error } = await supabase
-      .from('products')
-      .upsert(catalog, { onConflict: 'sku', ignoreDuplicates: false })
-      .select('sku');
+    const { valid, errors, warnings } = validateCatalogRows(rawRows);
+    if (valid.length === 0) {
+      return NextResponse.json(
+        { error: 'No valid catalog rows to import', errors, warnings },
+        { status: 400 }
+      );
+    }
 
-    if (error) {
-      throw error;
+    // Upsert in chunks so a full distributor catalog (thousands of
+    // rows) doesn't produce one oversized request.
+    const CHUNK_SIZE = 500;
+    let imported = 0;
+    try {
+      for (const group of groupBySignature(valid)) {
+        for (let index = 0; index < group.length; index += CHUNK_SIZE) {
+          const chunk = group.slice(index, index + CHUNK_SIZE);
+          const { error } = await supabase
+            .from('products')
+            .upsert(chunk, { onConflict: 'sku', ignoreDuplicates: false })
+            .select('sku');
+          if (error) throw error;
+          imported += chunk.length;
+        }
+      }
+      // Distributor list prices go to the admin-only side table.
+      const listPriceRows = valid
+        .filter((row) => row.list_price !== null)
+        .map((row) => ({ sku: row.sku, list_price: row.list_price as number }));
+      for (let index = 0; index < listPriceRows.length; index += CHUNK_SIZE) {
+        const chunk = listPriceRows.slice(index, index + CHUNK_SIZE);
+        const { error } = await supabase
+          .from('product_list_prices')
+          .upsert(chunk, { onConflict: 'sku', ignoreDuplicates: false })
+          .select('sku');
+        if (error) throw error;
+      }
+    } catch (importError) {
+      // Partial import: earlier chunks are committed (upserts are
+      // retry-safe). Report exactly how far it got and audit it.
+      const message = importError instanceof Error ? importError.message : 'Catalog import failed';
+      await logAdminAction(supabase, user, 'bulk_import_catalog_partial', 'product', 'bulk', {
+        imported,
+        rejected: errors.length,
+        error: message,
+      }).catch(() => {});
+      logger.error('Catalog import partially failed', { error: message, imported });
+      return NextResponse.json(
+        { error: `Import stopped after ${imported} rows: ${message}`, imported, rejected: errors.length, errors, warnings },
+        { status: 500 }
+      );
     }
 
     await logAdminAction(supabase, user, 'bulk_import_catalog', 'product', 'bulk', {
-      imported: catalog.length,
-      skus: catalog.map((item) => item.sku),
+      imported,
+      rejected: errors.length,
+      skus: valid.map((item) => item.sku),
     });
 
-    return NextResponse.json({ success: true, imported: catalog.length, rows: data ?? [] });
+    return NextResponse.json({
+      success: true,
+      imported,
+      rejected: errors.length,
+      errors,
+      warnings,
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to import catalog';
     logger.error('Catalog import failed', { error: message });

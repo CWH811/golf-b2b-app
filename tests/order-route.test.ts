@@ -120,6 +120,16 @@ describe('POST /api/order', () => {
     // Mock the order_items table chain: from('order_items').insert()
     const mockOrderItemsInsert = vi.fn().mockResolvedValue({ error: null });
 
+    // Mock products lookup for server-side repricing
+    const mockProductsIn = vi.fn().mockResolvedValue({
+      data: [
+        { sku: 'GB-12', name: 'Golf Balls', sell_price: 29.99, is_visible: true, status: 'active' },
+        { sku: 'GB-13', name: 'Tees', sell_price: 9.5, is_visible: true, status: 'active' },
+      ],
+      error: null,
+    });
+    const mockProductsSelect = vi.fn().mockReturnValue({ in: mockProductsIn });
+
     // from() returns different objects based on the table name
     mockFrom.mockImplementation((table: string) => {
       if (table === 'orders') {
@@ -128,11 +138,15 @@ describe('POST /api/order', () => {
       if (table === 'order_items') {
         return { insert: mockOrderItemsInsert };
       }
+      if (table === 'products') {
+        return { select: mockProductsSelect };
+      }
       return {};
     });
 
+    // Client claims a $0.01 price; server must reprice to $29.99.
     const request = createOrderRequest([
-      { sku: 'GB-12', quantity: 2, price: 29.99 },
+      { sku: 'GB-12', quantity: 2, price: 0.01 },
     ]);
     const response = await POST(request);
     const body = await response.json();
@@ -176,12 +190,25 @@ describe('POST /api/order', () => {
     const mockOrdersInsert = vi.fn().mockReturnValue({ select: mockSelect });
     const mockOrderItemsInsert = vi.fn().mockResolvedValue({ error: null });
 
+    // Mock products lookup for server-side repricing
+    const mockProductsIn = vi.fn().mockResolvedValue({
+      data: [
+        { sku: 'GB-12', name: 'Golf Balls', sell_price: 29.99, is_visible: true, status: 'active' },
+        { sku: 'GB-13', name: 'Tees', sell_price: 9.5, is_visible: true, status: 'active' },
+      ],
+      error: null,
+    });
+    const mockProductsSelect = vi.fn().mockReturnValue({ in: mockProductsIn });
+
     mockFrom.mockImplementation((table: string) => {
       if (table === 'orders') {
         return { insert: mockOrdersInsert };
       }
       if (table === 'order_items') {
         return { insert: mockOrderItemsInsert };
+      }
+      if (table === 'products') {
+        return { select: mockProductsSelect };
       }
       return {};
     });
@@ -200,5 +227,31 @@ describe('POST /api/order', () => {
     expect(body.success).toBe(true);
     expect(mockRpc).toHaveBeenCalledWith('decrement_product_stock', { p_sku: 'GB-12', p_qty: 3 });
     expect(mockRpc).toHaveBeenCalledWith('decrement_product_stock', { p_sku: 'GB-13', p_qty: 1 });
+  });
+});
+describe('POST /api/order availability', () => {
+  it('rejects hidden or unknown SKUs', async () => {
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: 'user-123', email: 'customer@example.com' } },
+      error: null,
+    });
+    const mockProductsIn = vi.fn().mockResolvedValue({
+      data: [
+        { sku: 'HIDDEN-1', name: 'Hidden', sell_price: null, is_visible: false, status: 'active' },
+      ],
+      error: null,
+    });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'products') {
+        return { select: vi.fn().mockReturnValue({ in: mockProductsIn }) };
+      }
+      return {};
+    });
+    const response = await POST(createOrderRequest([
+      { sku: 'HIDDEN-1', quantity: 1, price: 0.01 },
+    ]));
+    const body = await response.json();
+    expect(response.status).toBe(400);
+    expect(body.error).toContain('HIDDEN-1');
   });
 });

@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Camera, ClipboardList, LayoutGrid } from "lucide-react";
+import { BookOpen, Camera, ClipboardList, LayoutGrid } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Scanner", icon: Camera },
+  { href: "/catalog", label: "Catalog", icon: BookOpen },
   { href: "/history", label: "Orders", icon: ClipboardList },
   { href: "/admin", label: "Admin", icon: LayoutGrid },
 ] as const;

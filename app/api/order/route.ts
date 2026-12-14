@@ -1,120 +1,142 @@
 import { NextResponse } from 'next/server';
-import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
 import { syncContactToGoHighLevel } from '@/lib/gohighlevel';
 import { logger } from '@/lib/logger';
-import { priceOrderItems, type CatalogProduct } from '@/lib/catalog';
+import { createSessionSupabaseClient } from '@/lib/supabase-server';
+import {
+  isOrderUserError,
+  orderErrorStatus,
+  parseCreatedOrder,
+  validateOrderPayload,
+} from '@/lib/orders';
+import {
+  buildNewOrderNotifications,
+  confirmationEmailStatus,
+  sendOrderNotifications,
+  type NotificationRpcClient,
+} from '@/lib/notifications';
+import { createRateLimiter } from '@/lib/rate-limit';
 
-type OrderItemPayload = {
-  sku: string;
-  quantity: number;
-  price: number;
-};
+// Step 3: orders are created by the create_order RPC in one
+// transaction — pricing, visibility, stock, order number, and total
+// all come from the database, never the browser payload. Direct
+// INSERT on orders/order_items is revoked (Step 3 migration), so
+// this route is the only checkout path. Notifications are logged
+// and attempted after the order succeeds; they never fail it.
 
-type OrderRequestPayload = {
-  items: OrderItemPayload[];
-};
+const MAX_BODY_BYTES = 64 * 1024;
+
+// Same best-effort per-user limit shape as the CRM sync route:
+// 10 orders per 10 minutes is generous for legitimate use.
+const orderRateLimiter = createRateLimiter({
+  maxRequests: 10,
+  windowMs: 10 * 60 * 1000,
+});
 
 export async function POST(request: Request) {
   try {
-    const cookieStore = await cookies();
-    
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          getAll() { return cookieStore.getAll(); },
-          setAll(cookiesToSet) {
-            try {
-              cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
-            } catch {
-              // Safely ignore errors if the browser blocks setting cookies here
-            }
-          },
-        },
-      }
-    );
+    const declaredLength = Number(request.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: 'Request body too large.' }, { status: 413 });
+    }
+
+    const supabase = await createSessionSupabaseClient();
 
     const { data: { user }, error: authError } = await supabase.auth.getUser();
     if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized. Please log in." }, { status: 401 });
+      return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
     }
 
-    const { items } = (await request.json()) as OrderRequestPayload;
-
-    if (!items || items.length === 0) {
-      return NextResponse.json({ error: "Cart is empty" }, { status: 400 });
-    }
-
-    // Server-side repricing: client-supplied prices are ignored.
-    // Only customer-visible products with a sell price can be
-    // ordered (RLS also hides the rest from customer sessions).
-    const requestedSkus = [...new Set(items.map((item) => item.sku))];
-    const { data: productRows, error: productsError } = await supabase
-      .from('products')
-      .select('sku, name, sell_price, is_visible, status')
-      .in('sku', requestedSkus);
-    if (productsError) throw productsError;
-    const { items: pricedItems, unavailableSkus } = priceOrderItems(
-      items,
-      (productRows ?? []) as CatalogProduct[]
-    );
-    if (unavailableSkus.length > 0) {
+    if (orderRateLimiter.isRateLimited(user.id)) {
       return NextResponse.json(
-        { error: `Some items are not available to order: ${unavailableSkus.join(', ')}` },
-        { status: 400 }
+        { error: 'Too many order requests. Please wait a few minutes and try again.' },
+        { status: 429 }
       );
     }
 
-    const { data: order, error: orderError } = await supabase
-      .from('orders')
-      .insert([{ user_id: user.id, user_email: user.email ?? null, status: 'pending' }])
-      .select()
-      .single();
+    const rawBody = await request.text().catch(() => '');
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: 'Request body too large.' }, { status: 413 });
+    }
 
-    if (orderError) throw orderError;
+    let body: unknown = null;
+    try {
+      body = rawBody ? JSON.parse(rawBody) : null;
+    } catch {
+      return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+    }
 
-    const orderItems = pricedItems.map((item) => ({
-      order_id: order.id,
-      sku: item.sku,
-      quantity: item.quantity,
-      price_at_purchase: item.price_at_purchase
-    }));
+    const validation = validateOrderPayload(body);
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 });
+    }
+    const { items, poNumber, deliveryAddress, notes } = validation.value;
 
-    const { error: itemsError } = await supabase
-      .from('order_items')
-      .insert(orderItems);
+    const { data, error: rpcError } = await supabase.rpc('create_order', {
+      p_items: items,
+      p_po_number: poNumber,
+      p_delivery_address: deliveryAddress,
+      p_notes: notes,
+    });
 
-    if (itemsError) throw itemsError;
+    if (rpcError) {
+      if (isOrderUserError(rpcError.message)) {
+        return NextResponse.json(
+          { error: rpcError.message },
+          { status: orderErrorStatus(rpcError.message) }
+        );
+      }
+      logger.error('create_order RPC failed', { error: rpcError.message });
+      return NextResponse.json(
+        { error: 'Failed to submit order. Please try again.' },
+        { status: 500 }
+      );
+    }
 
-    // Decrement stock for each purchased item. This runs via a
-    // SECURITY DEFINER RPC (not a direct table update) because
-    // products writes are admin-only under RLS; failures here are
-    // logged but never block order submission — the order itself
-    // already succeeded and stock can be reconciled by an admin.
-    await Promise.all(
-      pricedItems.map((item) =>
-        supabase
-          .rpc('decrement_product_stock', { p_sku: item.sku, p_qty: item.quantity })
-          .then(({ error }) => {
-            if (error) {
-              logger.error('Stock decrement failed', { sku: item.sku, error: error.message });
-            }
-          })
-      )
+    const order = parseCreatedOrder(data);
+    if (!order) {
+      logger.error('create_order returned an unexpected shape', { data });
+      return NextResponse.json(
+        { error: 'Failed to submit order. Please try again.' },
+        { status: 500 }
+      );
+    }
+
+    // Log + attempt both emails. sendOrderNotifications never
+    // throws; undelivered rows surface in the admin panel.
+    const notificationResults = await sendOrderNotifications(
+      supabase as unknown as NotificationRpcClient,
+      order.orderId,
+      buildNewOrderNotifications({
+        orderId: order.orderId,
+        orderNumber: order.orderNumber,
+        total: order.total,
+        items: order.items,
+        customerEmail: user.email ?? null,
+        poNumber,
+        deliveryAddress,
+        notes,
+      })
     );
 
     if (user.email) {
-      // Non-blocking: CRM sync failures must never break order submission.
+      // Non-blocking: CRM sync failures must never break ordering.
       syncContactToGoHighLevel({ email: user.email, tags: ['GCore Order'], source: 'GCore Order' }).catch(() => {});
     }
 
-    return NextResponse.json({ success: true, orderId: order.id });
-
+    return NextResponse.json({
+      success: true,
+      orderId: order.orderId,
+      orderNumber: order.orderNumber,
+      total: order.total,
+      items: order.items,
+      confirmationEmail: confirmationEmailStatus(notificationResults),
+    });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Failed to submit order";
+    const message = error instanceof Error ? error.message : 'Failed to submit order';
     logger.error('Order submission failed', { error: message });
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to submit order. Please try again.' },
+      { status: 500 }
+    );
   }
 }

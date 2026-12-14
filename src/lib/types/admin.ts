@@ -8,12 +8,29 @@ export type AdminOrderItem = {
 
 export type AdminOrderSummary = {
   id: string;
+  order_number?: string | null;
   user_id: string;
   user_email?: string | null;
   status: OrderStatus;
   created_at: string;
   updated_at?: string;
+  total?: number;
+  po_number?: string | null;
+  delivery_address?: string | null;
+  notes?: string | null;
   order_items: AdminOrderItem[];
+};
+
+export type AdminOrderNotification = {
+  id: string;
+  order_id: string;
+  order_number?: string | null;
+  kind: string;
+  recipient: string;
+  subject: string;
+  status: string;
+  error?: string | null;
+  created_at: string;
 };
 
 export type CatalogStatus = 'active' | 'archived';

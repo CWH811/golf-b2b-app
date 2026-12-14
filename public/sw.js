@@ -2,11 +2,27 @@
 // handler purges every old cache — earlier versions stored authenticated
 // page/document responses (and, in v2, /api/admin/ responses) on-device,
 // which is stale-data and shared-device privacy risk.
-const CACHE_NAME = 'gcore-offline-v4';
-// Only the login page and the manifest are precached. Authenticated app
-// pages (/, /cart, /history, /admin, ...) are NEVER stored in or served
-// from the on-device cache.
-const APP_SHELL = ['/login', '/manifest.webmanifest'];
+// Step 5: v5 adds the public terms/privacy pages and PWA icons to the
+// precache. The landing page at / is deliberately NOT cached: signed
+// in, / is the scanner home, and an authenticated document must never
+// be stored on-device.
+const CACHE_NAME = 'gcore-offline-v5';
+// Only public pages, the manifest, and icons are precached.
+// Authenticated app pages (/, /cart, /history, /admin, ...) are NEVER
+// stored in or served from the on-device cache.
+const APP_SHELL = [
+  '/login',
+  '/terms',
+  '/privacy',
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/apple-touch-icon.png',
+];
+// Documents that are identical for signed-out and signed-in visitors,
+// so caching them cannot leak a signed-in page.
+const CACHEABLE_DOCUMENTS = new Set(['/login', '/terms', '/privacy']);
 const API_PREFIX = '/api/';
 
 self.addEventListener('install', (event) => {
@@ -56,10 +72,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation/document requests: network-first. Only the login page
-  // response may be cached; every authenticated app page (/, /cart,
-  // /history, /admin, ...) is network-only and never stored. Offline
-  // falls back to the cached login page, never to a stored app page.
+  // Navigation/document requests: network-first. Only public page
+  // responses (login/terms/privacy) may be cached; every
+  // authenticated app page (/, /cart, /history, /admin, ...) is
+  // network-only and never stored. Offline falls back to the cached
+  // login page, never to a stored app page.
   if (request.mode === 'navigate' || request.destination === 'document') {
     event.respondWith(networkFirst(request, url.pathname));
     return;
@@ -86,15 +103,15 @@ self.addEventListener('controllerchange', () => {
 async function networkFirst(request, pathname) {
   try {
     const networkResponse = await fetch(request);
-    // Cache ONLY the login page document. Authenticated app pages are
+    // Cache ONLY public page documents. Authenticated app pages are
     // returned straight from the network and never written to cache.
-    if (pathname === '/login') {
+    if (CACHEABLE_DOCUMENTS.has(pathname)) {
       const cache = await caches.open(CACHE_NAME);
       cache.put(request, networkResponse.clone());
     }
     return networkResponse;
   } catch {
-    if (pathname === '/login') {
+    if (CACHEABLE_DOCUMENTS.has(pathname)) {
       const cached = await caches.match(request);
       if (cached) return cached;
     }

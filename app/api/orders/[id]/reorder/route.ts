@@ -1,11 +1,33 @@
 import { NextResponse } from 'next/server';
-import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
 import { logger } from '@/lib/logger';
-import { priceOrderItems, type CatalogProduct } from '@/lib/catalog';
+import { createSessionSupabaseClient } from '@/lib/supabase-server';
+import {
+  isOrderUserError,
+  orderErrorStatus,
+  parseCreatedOrder,
+} from '@/lib/orders';
+import {
+  buildNewOrderNotifications,
+  confirmationEmailStatus,
+  sendOrderNotifications,
+  type NotificationRpcClient,
+} from '@/lib/notifications';
+import { createRateLimiter } from '@/lib/rate-limit';
+
+// Step 3 reorder: the source order's SKUs/quantities go through the
+// same create_order RPC as checkout, so lines are re-priced at
+// current sell prices, hidden/unpriced/archived lines reject the
+// whole reorder with the SKUs listed, and no $0 order can result
+// (the old path copied price_at_purchase and could insert $0 lines).
+
+const reorderRateLimiter = createRateLimiter({
+  maxRequests: 10,
+  windowMs: 10 * 60 * 1000,
+});
 
 type RawSourceOrder = {
   id: string;
+  order_number?: string | null;
   order_items?: { sku: string; quantity: number }[] | null;
 };
 
@@ -17,36 +39,25 @@ export async function POST(
   try {
     ({ id } = await params);
 
-    const cookieStore = await cookies();
-
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          getAll() {
-            return cookieStore.getAll();
-          },
-          setAll(cookiesToSet) {
-            try {
-              cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
-            } catch {
-              // Ignore write failures during prerender or server context issues.
-            }
-          },
-        },
-      }
-    );
+    const supabase = await createSessionSupabaseClient();
 
     const { data: { user }, error: authError } = await supabase.auth.getUser();
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
     }
 
-    // Fetch the source order and hard-scope to the authenticated buyer
+    if (reorderRateLimiter.isRateLimited(user.id)) {
+      return NextResponse.json(
+        { error: 'Too many reorder requests. Please wait a few minutes and try again.' },
+        { status: 429 }
+      );
+    }
+
+    // Fetch the source order, hard-scoped to the authenticated buyer
+    // (RLS enforces this too; the eq is defense in depth).
     const { data: sourceOrder, error: sourceError } = await supabase
       .from('orders')
-      .select('id, order_items(sku, quantity)')
+      .select('id, order_number, order_items(sku, quantity)')
       .eq('id', id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -59,77 +70,82 @@ export async function POST(
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    const sourceItems = ((sourceOrder as RawSourceOrder).order_items ?? []).filter(
+    const source = sourceOrder as RawSourceOrder;
+    const sourceItems = (source.order_items ?? []).filter(
       (item) => item.sku && item.quantity > 0
     );
 
     if (sourceItems.length === 0) {
-      return NextResponse.json({ error: 'Source order has no items to reorder' }, { status: 400 });
-    }
-
-    // Reprice at current sell prices; items no longer visible or
-    // priced cannot be reordered (previously inserted at $0).
-    const { data: productRows, error: productsError } = await supabase
-      .from('products')
-      .select('sku, name, sell_price, is_visible, status')
-      .in('sku', [...new Set(sourceItems.map((item) => item.sku))]);
-    if (productsError) throw productsError;
-    const { items: pricedItems, unavailableSkus } = priceOrderItems(
-      sourceItems,
-      (productRows ?? []) as CatalogProduct[]
-    );
-    if (unavailableSkus.length > 0) {
       return NextResponse.json(
-        { error: `Some items are no longer available to order: ${unavailableSkus.join(', ')}` },
+        { error: 'Source order has no items to reorder' },
         { status: 400 }
       );
     }
 
-    // Create the new order
-    const { data: newOrder, error: orderError } = await supabase
-      .from('orders')
-      .insert([{ user_id: user.id, user_email: user.email ?? null, status: 'pending' }])
-      .select('id')
-      .single();
+    const { data, error: rpcError } = await supabase.rpc('create_order', {
+      p_items: sourceItems.map((item) => ({
+        sku: item.sku,
+        quantity: item.quantity,
+      })),
+      p_po_number: null,
+      p_delivery_address: null,
+      p_notes: null,
+    });
 
-    if (orderError) {
-      throw orderError;
+    if (rpcError) {
+      if (isOrderUserError(rpcError.message)) {
+        // e.g. "Some items are not available to order: SKU-1, SKU-2"
+        return NextResponse.json(
+          { error: rpcError.message },
+          { status: orderErrorStatus(rpcError.message) }
+        );
+      }
+      logger.error('create_order RPC failed during reorder', {
+        orderId: id,
+        error: rpcError.message,
+      });
+      return NextResponse.json(
+        { error: 'Failed to reorder. Please try again.' },
+        { status: 500 }
+      );
     }
 
-    // Copy source items into the new order
-    const newOrderItems = pricedItems.map((item) => ({
-      order_id: newOrder.id,
-      sku: item.sku,
-      quantity: item.quantity,
-      price_at_purchase: item.price_at_purchase,
-    }));
-
-    const { error: itemsError } = await supabase
-      .from('order_items')
-      .insert(newOrderItems);
-
-    if (itemsError) {
-      throw itemsError;
+    const order = parseCreatedOrder(data);
+    if (!order) {
+      logger.error('create_order returned an unexpected shape during reorder', { data });
+      return NextResponse.json(
+        { error: 'Failed to reorder. Please try again.' },
+        { status: 500 }
+      );
     }
 
-    // Decrement stock for the reordered items too, same as a fresh
-    // order submission — best-effort, never blocks the response.
-    await Promise.all(
-      pricedItems.map((item) =>
-        supabase
-          .rpc('decrement_product_stock', { p_sku: item.sku, p_qty: item.quantity })
-          .then(({ error }) => {
-            if (error) {
-              logger.error('Stock decrement failed during reorder', { sku: item.sku, error: error.message });
-            }
-          })
-      )
+    const notificationResults = await sendOrderNotifications(
+      supabase as unknown as NotificationRpcClient,
+      order.orderId,
+      buildNewOrderNotifications({
+        orderId: order.orderId,
+        orderNumber: order.orderNumber,
+        total: order.total,
+        items: order.items,
+        customerEmail: user.email ?? null,
+        sourceOrderNumber: source.order_number ?? null,
+      })
     );
 
-    return NextResponse.json({ success: true, orderId: newOrder.id });
+    return NextResponse.json({
+      success: true,
+      orderId: order.orderId,
+      orderNumber: order.orderNumber,
+      total: order.total,
+      items: order.items,
+      confirmationEmail: confirmationEmailStatus(notificationResults),
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to reorder';
     logger.error('Reorder failed', { orderId: id, error: message });
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to reorder. Please try again.' },
+      { status: 500 }
+    );
   }
 }

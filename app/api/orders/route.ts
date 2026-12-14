@@ -15,9 +15,14 @@ type RawOrderItem = {
 
 type RawOrder = {
   id: string;
+  order_number: string | null;
   status: string;
   created_at: string;
   updated_at: string | null;
+  total: number | null;
+  po_number: string | null;
+  delivery_address: string | null;
+  notes: string | null;
   order_items?: RawOrderItem[] | null;
 };
 
@@ -51,7 +56,7 @@ export async function GET() {
 
     const { data: orders, error: ordersError } = await supabase
       .from('orders')
-      .select('id, status, created_at, updated_at, order_items(id, sku, quantity, price_at_purchase, products(name))')
+      .select('id, order_number, status, created_at, updated_at, total, po_number, delivery_address, notes, order_items(id, sku, quantity, price_at_purchase, products(name))')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .limit(50);
@@ -72,18 +77,24 @@ export async function GET() {
       }));
 
       const item_count = items.reduce((sum, item) => sum + item.quantity, 0);
-      const total = items.reduce((sum, item) => sum + item.quantity * item.price_at_purchase, 0);
+      const computedTotal = items.reduce((sum, item) => sum + item.quantity * item.price_at_purchase, 0);
+      // Stored server total; line-sum fallback for legacy rows.
+      const total = order.total && order.total > 0 ? order.total : computedTotal;
       const status: OrderStatus = VALID_ORDER_STATUSES.includes(order.status as OrderStatus)
         ? (order.status as OrderStatus)
         : 'pending';
 
       return {
         id: order.id,
+        order_number: order.order_number ?? null,
         status,
         created_at: order.created_at,
         updated_at: order.updated_at ?? undefined,
         item_count,
         total,
+        po_number: order.po_number ?? null,
+        delivery_address: order.delivery_address ?? null,
+        notes: order.notes ?? null,
         items,
       } satisfies OrderHistoryRecord;
     });

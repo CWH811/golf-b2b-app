@@ -77,6 +77,30 @@ describe('CartStore', () => {
     });
   });
 
+  describe('setQuantity', () => {
+    it('updates a line quantity', () => {
+      const store = useCartStore.getState();
+      store.addItem({ sku: 'SKU-001', name: 'Golf Balls', price: 10.0, quantity: 1 });
+      store.setQuantity('SKU-001', 5);
+      expect(useCartStore.getState().items[0].quantity).toBe(5);
+      expect(useCartStore.getState().getTotal()).toBe(50.0);
+    });
+
+    it('removes the line at quantity 0', () => {
+      const store = useCartStore.getState();
+      store.addItem({ sku: 'SKU-001', name: 'Golf Balls', price: 10.0, quantity: 2 });
+      store.setQuantity('SKU-001', 0);
+      expect(useCartStore.getState().items).toHaveLength(0);
+    });
+
+    it('clamps quantity to 999', () => {
+      const store = useCartStore.getState();
+      store.addItem({ sku: 'SKU-001', name: 'Golf Balls', price: 10.0, quantity: 1 });
+      store.setQuantity('SKU-001', 5000);
+      expect(useCartStore.getState().items[0].quantity).toBe(999);
+    });
+  });
+
   describe('clearCart', () => {
     it('empties the cart', () => {
       const store = useCartStore.getState();

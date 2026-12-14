@@ -1,25 +1,37 @@
 "use client";
 
+// Step 4: the Admin tab only renders for admins (checked via the
+// is_admin RPC; hidden until confirmed so customers never see it).
+// Actual admin access stays server-gated — this is display only.
+// The Account tab carries profile/status/sign-out for everyone.
+
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, Camera, ClipboardList, LayoutGrid } from "lucide-react";
+import { BookOpen, Camera, ClipboardList, LayoutGrid, User } from "lucide-react";
+import { useAccount } from "@/lib/use-account";
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { href: "/", label: "Scanner", icon: Camera },
   { href: "/catalog", label: "Catalog", icon: BookOpen },
   { href: "/history", label: "Orders", icon: ClipboardList },
-  { href: "/admin", label: "Admin", icon: LayoutGrid },
+  { href: "/account", label: "Account", icon: User },
 ] as const;
+
+const ADMIN_NAV_ITEM = { href: "/admin", label: "Admin", icon: LayoutGrid } as const;
 
 export function BottomNav({ className = "" }: { className?: string }) {
   const pathname = usePathname();
+  const { isAdmin } = useAccount();
+  const navItems = isAdmin
+    ? [...BASE_NAV_ITEMS, ADMIN_NAV_ITEM]
+    : [...BASE_NAV_ITEMS];
 
   return (
     <nav
       className={`fixed inset-x-0 bottom-0 z-40 flex items-stretch justify-around gap-1 border-t border-white/10 bg-[#0b0c0d]/95 px-2 pt-2 backdrop-blur-md ${className}`}
       style={{ paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom))" }}
     >
-      {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+      {navItems.map(({ href, label, icon: Icon }) => {
         const isActive = href === "/" ? pathname === "/" : pathname.startsWith(href);
 
         return (

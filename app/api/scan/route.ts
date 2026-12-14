@@ -3,14 +3,39 @@ import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { GoogleGenAI } from '@google/genai';
 import { logger } from '@/lib/logger';
+import { requireApprovedAccount, type AccountGateClient } from '@/lib/account-server';
+import { fetchAllPages } from '@/lib/pagination';
+import {
+  DIRECT_CATALOG_LIMIT,
+  SCAN_CONFIDENCE_THRESHOLD,
+  narrowScanCandidates,
+  parseScanDescription,
+  type ScanDescription,
+  type ScanProduct,
+} from '@/lib/scan';
+
+// Step 5 scanner polish:
+//  - Candidate narrowing (lib/scan): small visible catalogs keep
+//    the single-pass prompt; large ones go two-stage — the model
+//    describes the part, the server filters the catalog by text
+//    match, and the model picks a SKU from the short candidate
+//    list only. The whole catalog is never stuffed into a prompt.
+//  - Low confidence (<85%) is flagged needs_review so the UI
+//    routes the customer to verify/search before ordering.
+//  - No raw error text reaches the customer: provider/DB/model
+//    failures are logged server-side and answered with friendly,
+//    actionable copy. The hallucinated-SKU guard, Step 4 approval
+//    gate, and per-user rate limit are unchanged.
 
 type ProductRecord = {
   sku: string;
   name: string;
-  base_price: number;
   sell_price?: number | null;
   is_visible?: boolean | null;
   status?: string | null;
+  category?: string | null;
+  supplier?: string | null;
+  description?: string | null;
 };
 
 type AIResult = {
@@ -18,13 +43,16 @@ type AIResult = {
   matched_sku: string | null;
   confidence: number;
   reasoning: string;
-  product_details?: ProductRecord;
+  needs_review?: boolean;
+  product_details?: { sku: string; name: string; base_price: number };
   error?: string;
   timeout?: boolean;
   low_light?: boolean;
 };
 
-const SCAN_TIMEOUT_MS = 15000; // 15-second timeout for poor network conditions
+// Overall budget across both AI stages, sized for poor field
+// connectivity. Each call races whatever time is left.
+const SCAN_TIMEOUT_MS = 25000;
 
 // ── Best-effort per-user rate limit ──
 // This is an in-memory map, so it only bounds abuse within a single
@@ -33,6 +61,9 @@ const SCAN_TIMEOUT_MS = 15000; // 15-second timeout for poor network conditions
 // compromised/malicious account hammering the (paid) Gemini API from
 // one warm instance. For real distributed limiting, back this with
 // Upstash/Vercel KV keyed the same way.
+// Note: a large-catalog scan now makes two model calls per request
+// (describe + pick); the per-request limit still bounds that to at
+// most 2x calls per user per window.
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_MAX_REQUESTS = 20;
 const rateLimitBuckets = new Map<string, { count: number; windowStart: number }>();
@@ -50,7 +81,48 @@ function isRateLimited(key: string): boolean {
   return bucket.count > RATE_LIMIT_MAX_REQUESTS;
 }
 
+const FRIENDLY = {
+  unparseable:
+    "We couldn't identify that photo. Try again with the part filling the frame, in good light.",
+  noCandidates:
+    "We couldn't find anything in the catalog that looks like that. Search the catalog by name, or email us a photo and we'll help.",
+  hallucinated:
+    "We couldn't confidently match that photo to a catalog product. Search the catalog by name instead.",
+  emptyCatalog:
+    'The catalog is still being stocked for the pilot, so there is nothing to match against yet. Browse the catalog, or email us what you need.',
+  lowLight:
+    'That photo is too dark or blurry to identify. Try again in better light with the part filling the frame.',
+  generic:
+    'Something went wrong while scanning. Please try again, or search the catalog by name.',
+} as const;
+
+function noMatch(reasoning: string, extra?: Partial<AIResult>): NextResponse {
+  return NextResponse.json({
+    match_found: false,
+    matched_sku: null,
+    confidence: 0,
+    reasoning,
+    needs_review: false,
+    low_light: false,
+    ...extra,
+  } as AIResult);
+}
+
+function parseModelJson(text: string): Record<string, unknown> | null {
+  const cleaned = text.replace(/```json/g, '').replace(/```/g, '').trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(request: Request) {
+  const deadline = Date.now() + SCAN_TIMEOUT_MS;
   try {
     const cookieStore = await cookies();
     const supabase = createServerClient(
@@ -77,6 +149,21 @@ export async function POST(request: Request) {
     const { data: { user }, error: authError } = await supabase.auth.getUser();
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
+    }
+
+    // Step 4: scanning is an approved-account privilege (admins
+    // included via is_approved()). Pending/disabled accounts get
+    // a clear 403 and can browse the catalog meanwhile; ordering
+    // is gated separately inside create_order.
+    const gate = await requireApprovedAccount(
+      supabase as unknown as AccountGateClient,
+      user.id
+    );
+    if (!gate.ok) {
+      return NextResponse.json(
+        { error: gate.error, approval_status: gate.approvalStatus },
+        { status: gate.status }
+      );
     }
 
     if (isRateLimited(user.id)) {
@@ -114,13 +201,20 @@ export async function POST(request: Request) {
     const buffer = Buffer.from(bytes);
     const base64Image = buffer.toString('base64');
 
-    const { data: products, error: dbError } = await supabase
-      .from('products')
-      .select('sku, name, sell_price, is_visible, status')
-      .neq('status', 'archived')
-      .range(0, 9999);
+    // Page through the whole catalog: PostgREST caps a response at
+    // max-rows (1000 default), so one .range(0, 9999) would
+    // silently hide every visible product past the first page
+    // from the scanner once the distributor catalog is priced.
+    const { data: products, error: dbError } = await fetchAllPages(
+      (from, to) =>
+        supabase
+          .from('products')
+          .select('sku, name, sell_price, is_visible, status, category, supplier, description')
+          .order('sku', { ascending: true })
+          .range(from, to)
+    );
 
-    if (dbError) throw dbError;
+    if (dbError) throw new Error(dbError.message);
 
     // Step 2: the scanner only ever matches customer-visible
     // products with a sell price. RLS already restricts customer
@@ -128,10 +222,14 @@ export async function POST(request: Request) {
     // sessions (which can read hidden rows) and pre-migration rows
     // that have no sell_price yet. base_price in the response is
     // the sell price, kept for scanner/cart compatibility.
-    const productList = ((products ?? []) as ProductRecord[])
+    const productList: ScanProduct[] = ((products ?? []) as ProductRecord[])
       .filter(
         (product) =>
           product.is_visible === true &&
+          // Null status is legacy-active (create_order coalesces
+          // it the same way); a SQL .neq('archived') would drop
+          // those rows because NULL comparisons are never true.
+          product.status !== 'archived' &&
           typeof product.sell_price === 'number' &&
           product.sell_price > 0
       )
@@ -139,23 +237,99 @@ export async function POST(request: Request) {
         sku: product.sku,
         name: product.name,
         base_price: product.sell_price as number,
+        category: product.category ?? null,
+        supplier: product.supplier ?? null,
+        description: product.description ?? null,
       }));
-    const catalogContext = productList.map((product) =>
-      `SKU: ${product.sku} | Name: ${product.name} | Price: $${product.base_price}`
-    ).join('\n');
+
+    if (productList.length === 0) {
+      // Pilot reality: catalog loaded but hidden pending markup.
+      // Say so plainly instead of burning an AI call to match
+      // against nothing.
+      return noMatch(FRIENDLY.emptyCatalog);
+    }
 
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
 
+    const callModel = async (prompt: string): Promise<string> => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error('AI scan timed out');
+      }
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('AI scan timed out')), remaining)
+      );
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: [
+            prompt,
+            {
+              inlineData: {
+                data: base64Image,
+                mimeType: file.type,
+              },
+            },
+          ],
+        }),
+        timeoutPromise,
+      ]);
+      return response.text ?? '';
+    };
+
+    // ── Candidate narrowing ──
+    let candidates = productList;
+    let description: ScanDescription | null = null;
+
+    if (productList.length > DIRECT_CATALOG_LIMIT) {
+      const describePrompt = `You are a product identification assistant for a golf course supply catalog.
+Look at the uploaded image and describe the part or product shown. Do NOT guess a SKU.
+
+Return ONLY a JSON object with these exact keys:
+"description": string, one or two sentences describing the item (type of part, material, color, shape, size cues),
+"keywords": array of 5-12 short search keywords a catalog might use for this item (product type, synonyms, material, color),
+"category_hint": string or null, the supply category it likely belongs to (for example "Flags & Poles", "Irrigation", "Course Markers"),
+"visible_text": string or null, any brand name, part number, or text readable in the image,
+"low_light": boolean, true if the image is too dark, blurry, or poorly lit to identify the item`;
+
+      const described = parseScanDescription(
+        parseModelJson(await callModel(describePrompt))
+      );
+      if (!described) {
+        return noMatch(FRIENDLY.unparseable);
+      }
+      if (described.lowLight) {
+        return noMatch(FRIENDLY.lowLight, { low_light: true });
+      }
+      description = described;
+      candidates = narrowScanCandidates(productList, described).candidates;
+      if (candidates.length === 0) {
+        logger.info('Scan narrowing found no candidates', {
+          catalogSize: productList.length,
+          keywords: described.keywords,
+        });
+        return noMatch(FRIENDLY.noCandidates);
+      }
+    }
+
+    const catalogContext = candidates
+      .map((product) =>
+        `SKU: ${product.sku} | Name: ${product.name} | Price: $${product.base_price}` +
+        (product.category ? ` | Category: ${product.category}` : '')
+      )
+      .join('\n');
+
     const prompt = `You are a B2B product identification AI for a golf course operations platform.
 Review the uploaded image carefully.
-
-Here is our current catalog:
+${description ? `\nA first pass described the item as: ${description.description}${description.visibleText ? ` Visible text: ${description.visibleText}.` : ''}\n` : ''}
+Here ${candidates.length === productList.length ? 'is our current catalog' : 'are the catalog candidates that may match'}:
 ${catalogContext}
 
-Determine if the item in the image matches exactly with any item in the catalog.
+Determine if the item in the image matches exactly with any item in the list above.
 Consider the following:
+- Only choose a SKU from the list above. Never invent a SKU.
 - If the image is too dark, blurry, or poorly lit, set "low_light": true and explain why.
-- If no match is found, set "match_found": false and explain what was seen vs what's in the catalog.
+- If no match is found, set "match_found": false and explain what was seen vs what's in the list.
 - If a match is found, provide the exact SKU and confidence score.
 
 Return ONLY a JSON object with these exact keys:
@@ -165,69 +339,58 @@ Return ONLY a JSON object with these exact keys:
 "reasoning": string explaining the match or why it failed,
 "low_light": boolean (true if image quality is insufficient)`;
 
-    // Create a timeout promise
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('AI scan timed out after 15 seconds')), SCAN_TIMEOUT_MS)
-    );
+    const parsed = parseModelJson(await callModel(prompt));
+    if (!parsed) {
+      return noMatch(FRIENDLY.unparseable);
+    }
 
-    // Race the AI call against the timeout
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [
-          prompt,
-          {
-            inlineData: {
-              data: base64Image,
-              mimeType: file.type,
-            },
-          },
-        ],
-      }),
-      timeoutPromise,
-    ]);
+    const confidence =
+      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+        ? Math.min(100, Math.max(0, Math.round(parsed.confidence)))
+        : 0;
+    const reasoning =
+      typeof parsed.reasoning === 'string' && parsed.reasoning.trim()
+        ? parsed.reasoning.trim().slice(0, 500)
+        : '';
+    const lowLight = parsed.low_light === true;
 
-    const rawText = response.text ?? '';
-    const cleanedText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
+    if (parsed.match_found === true && typeof parsed.matched_sku === 'string') {
+      // Hallucinated-SKU guard: the match must be one of the
+      // candidates the model was actually shown (always a subset
+      // of visible, sell-priced products).
+      const matchedProduct = candidates.find(
+        (product) => product.sku === parsed.matched_sku
+      );
+      if (!matchedProduct) {
+        logger.info('Scan model returned SKU outside candidate list', {
+          matchedSku: parsed.matched_sku,
+          candidateCount: candidates.length,
+        });
+        return noMatch(FRIENDLY.hallucinated, { low_light: lowLight });
+      }
 
-    let aiResult: AIResult;
-    try {
-      aiResult = JSON.parse(cleanedText || '{}') as AIResult;
-    } catch {
-      // If AI returns malformed JSON, return a structured error
+      const needsReview = confidence < SCAN_CONFIDENCE_THRESHOLD;
       return NextResponse.json({
-        match_found: false,
-        matched_sku: null,
-        confidence: 0,
-        reasoning: 'AI returned an unparseable response. Please try again with a clearer image.',
-        low_light: false,
+        match_found: true,
+        matched_sku: matchedProduct.sku,
+        confidence,
+        reasoning: needsReview
+          ? `Possible match (${confidence}% confidence) — please verify this is the right part before ordering.${reasoning ? ` ${reasoning}` : ''}`
+          : reasoning,
+        needs_review: needsReview,
+        low_light: lowLight,
+        product_details: {
+          sku: matchedProduct.sku,
+          name: matchedProduct.name,
+          base_price: matchedProduct.base_price,
+        },
       } as AIResult);
     }
 
-    // Validate confidence threshold — below 85% triggers manual review
-    if (aiResult.match_found && aiResult.matched_sku) {
-      if (aiResult.confidence < 85) {
-        // Low confidence: flag for manual review but still return the match
-        const matchedProduct = productList.find((product) => product.sku === aiResult.matched_sku);
-        if (matchedProduct) {
-          aiResult.product_details = matchedProduct;
-          aiResult.reasoning = `Low confidence match (${aiResult.confidence}%). Manual review recommended. ${aiResult.reasoning}`;
-        } else {
-          aiResult.match_found = false;
-          aiResult.reasoning = 'AI hallucinated a SKU not in the catalog.';
-        }
-      } else {
-        const matchedProduct = productList.find((product) => product.sku === aiResult.matched_sku);
-        if (matchedProduct) {
-          aiResult.product_details = matchedProduct;
-        } else {
-          aiResult.match_found = false;
-          aiResult.reasoning = 'AI hallucinated a SKU not in the catalog.';
-        }
-      }
+    if (lowLight) {
+      return noMatch(reasoning || FRIENDLY.lowLight, { low_light: true });
     }
-
-    return NextResponse.json(aiResult);
+    return noMatch(reasoning || FRIENDLY.noCandidates);
   } catch (error: unknown) {
     const isTimeout = error instanceof Error && error.message.includes('timed out');
     logger.error('Vision pipeline error', {
@@ -240,19 +403,23 @@ Return ONLY a JSON object with these exact keys:
         match_found: false,
         matched_sku: null,
         confidence: 0,
-        reasoning: 'The scan timed out due to poor network conditions. Please try again in a location with better connectivity.',
+        reasoning: 'The scan timed out, likely due to a weak connection. Please try again where you have better signal, or search the catalog by name.',
+        needs_review: false,
         timeout: true,
         low_light: false,
       } as AIResult);
     }
 
-    const message = error instanceof Error ? error.message : 'Failed to process image';
+    // Raw provider/DB error text is logged above, never returned:
+    // it can carry internal details and means nothing to a customer
+    // standing on a fairway.
     return NextResponse.json({
       match_found: false,
       matched_sku: null,
       confidence: 0,
-      reasoning: message,
-      error: message,
+      reasoning: FRIENDLY.generic,
+      error: FRIENDLY.generic,
+      needs_review: false,
       low_light: false,
     } as AIResult);
   }

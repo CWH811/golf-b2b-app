@@ -2,7 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { User } from '@supabase/supabase-js';
 import { logger } from '@/lib/logger';
 
-export type AuditEntityType = 'product' | 'order' | 'golf_cart';
+export type AuditEntityType =
+  | 'product'
+  | 'order'
+  | 'golf_cart'
+  | 'customer'
+  | 'organization';
 
 export type AdminAuditLogEntry = {
   id: string;

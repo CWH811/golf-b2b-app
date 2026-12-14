@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { isPublicPath } from '@/lib/public-routes'
 
 export async function proxy(request: NextRequest) {
   // Create an unmodified response
@@ -33,12 +34,12 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  // Protect all routes except the login and auth callback routes
-  if (
-    !user &&
-    !request.nextUrl.pathname.startsWith('/login') &&
-    !request.nextUrl.pathname.startsWith('/auth')
-  ) {
+  // Protect all routes except the public ones (Step 5 landing,
+  // terms, privacy) and the auth screens: login, password reset
+  // (the recovery code exchange happens client-side, so there is
+  // no session cookie yet), and auth callback routes. The exact
+  // list and matching rules live in lib/public-routes.
+  if (!user && !isPublicPath(request.nextUrl.pathname)) {
     // If there is no user, redirect them to the login page
     const url = request.nextUrl.clone()
     url.pathname = '/login'
@@ -52,7 +53,9 @@ export async function proxy(request: NextRequest) {
 // manifest.webmanifest and sw.js MUST stay excluded: browsers fetch them
 // without an auth session, and redirecting them to /login breaks PWA
 // installability and service-worker registration for logged-out visitors.
-// robots.txt/sitemap.xml are excluded for the same reason (public files).
+// robots.txt/sitemap.xml are excluded for the same reason (public files),
+// and the *.png exclusion covers the PWA icons under /icons/ plus
+// /apple-touch-icon.png, which browsers also fetch pre-login.
 // Every exclusion is anchored and dot-escaped so lookalike paths such as
 // /swXjs or /sw.js-anything do NOT bypass the proxy.
 export const config = {

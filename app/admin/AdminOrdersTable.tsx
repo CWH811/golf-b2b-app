@@ -43,6 +43,8 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
 
   const filtered = orders.filter((order) =>
     order.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (order.order_number ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (order.po_number ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
     order.user_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
     (order.user_email ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
     order.status.toLowerCase().includes(searchQuery.toLowerCase())
@@ -86,7 +88,7 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
           <table className="min-w-full divide-y divide-white/10 text-left text-sm">
             <thead className="bg-white/5 text-slate-300">
               <tr>
-                <th className="px-5 py-3 font-medium">Order ID</th>
+                <th className="px-5 py-3 font-medium">Order</th>
                 <th className="px-5 py-3 font-medium">Customer</th>
                 <th className="px-5 py-3 font-medium">Status</th>
                 <th className="px-5 py-3 font-medium">Items</th>
@@ -96,8 +98,30 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
             <tbody className="divide-y divide-white/10 bg-[#17191c]">
               {filtered.map((order) => (
                 <tr key={order.id} className="hover:bg-white/5">
-                  <td className="px-5 py-3 font-mono text-xs text-slate-400">{order.id.slice(0, 8)}</td>
-                  <td className="px-5 py-3 text-slate-200">{order.user_email ?? order.user_id}</td>
+                  <td className="px-5 py-3">
+                    <div className="font-mono text-xs text-slate-300">
+                      {order.order_number ?? order.id.slice(0, 8)}
+                    </div>
+                    {typeof order.total === 'number' ? (
+                      <div className="mt-1 font-semibold text-white">
+                        ${order.total.toFixed(2)}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td className="px-5 py-3 text-slate-200">
+                    <div>{order.user_email ?? order.user_id}</div>
+                    {order.po_number ? (
+                      <div className="mt-1 text-xs text-slate-400">PO: {order.po_number}</div>
+                    ) : null}
+                    {order.delivery_address ? (
+                      <div className="mt-1 text-xs text-slate-400">
+                        Deliver to: {order.delivery_address}
+                      </div>
+                    ) : null}
+                    {order.notes ? (
+                      <div className="mt-1 text-xs text-slate-400">Notes: {order.notes}</div>
+                    ) : null}
+                  </td>
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-2">
                       <select

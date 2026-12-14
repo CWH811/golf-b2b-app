@@ -1,8 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Set required env vars before importing the route
+// Set required env vars before importing the route. No email
+// provider env: notifications must degrade to logged failures.
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test.supabase.co';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'test-anon-key';
+delete process.env.RESEND_API_KEY;
+delete process.env.NOTIFY_FROM_EMAIL;
+delete process.env.ORDER_NOTIFY_EMAIL;
 
 // Mock next/headers cookies
 vi.mock('next/headers', () => ({
@@ -16,7 +20,7 @@ vi.mock('next/headers', () => ({
 // Mock Supabase SSR
 const mockGetUser = vi.fn();
 const mockFrom = vi.fn();
-const mockRpc = vi.fn().mockResolvedValue({ error: null });
+const mockRpc = vi.fn();
 
 vi.mock('@supabase/ssr', () => ({
   createServerClient: vi.fn(() => ({
@@ -31,11 +35,45 @@ vi.mock('@supabase/ssr', () => ({
 // Import the route after mocks are set up
 import { POST } from '@/app/api/order/route';
 
-function createOrderRequest(items: unknown) {
+let userCounter = 0;
+function signIn(email: string | null = 'customer@example.com') {
+  userCounter += 1;
+  mockGetUser.mockResolvedValue({
+    data: { user: { id: `user-${userCounter}`, email } },
+    error: null,
+  });
+}
+
+function createOrderRequest(body: unknown) {
   return new Request('http://localhost/api/order', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items }),
+    body: JSON.stringify(body),
+  });
+}
+
+const CREATED_ORDER = {
+  order_id: 'order-abc',
+  order_number: 'GC-1001',
+  total: 59.98,
+  items: [
+    {
+      sku: 'GB-12',
+      name: 'Golf Balls',
+      quantity: 2,
+      price_at_purchase: 29.99,
+      line_total: 59.98,
+    },
+  ],
+};
+
+function mockRpcSuccess() {
+  mockRpc.mockImplementation(async (name: string) => {
+    if (name === 'create_order') return { data: CREATED_ORDER, error: null };
+    if (name === 'queue_order_notification') {
+      return { data: 'notification-1', error: null };
+    }
+    return { data: null, error: null };
   });
 }
 
@@ -50,34 +88,20 @@ describe('POST /api/order', () => {
       error: { message: 'Auth error' },
     });
 
-    const request = createOrderRequest([
-      { sku: 'GB-12', quantity: 1, price: 29.99 },
-    ]);
-    const response = await POST(request);
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 1 }] })
+    );
     const body = await response.json();
 
     expect(response.status).toBe(401);
     expect(body.error).toBe('Unauthorized. Please log in.');
-  });
-
-  it('returns 401 when getUser returns an error', async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: null },
-      error: { message: 'Session expired' },
-    });
-
-    const response = await POST(createOrderRequest([]));
-
-    expect(response.status).toBe(401);
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 
   it('returns 400 when the cart is empty', async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: 'user-123' } },
-      error: null,
-    });
+    signIn();
 
-    const response = await POST(createOrderRequest([]));
+    const response = await POST(createOrderRequest({ items: [] }));
     const body = await response.json();
 
     expect(response.status).toBe(400);
@@ -85,173 +109,199 @@ describe('POST /api/order', () => {
   });
 
   it('returns 400 when items is undefined', async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: 'user-123' } },
-      error: null,
-    });
+    signIn();
 
-    const request = new Request('http://localhost/api/order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-
-    const response = await POST(request);
+    const response = await POST(createOrderRequest({}));
     const body = await response.json();
 
     expect(response.status).toBe(400);
     expect(body.error).toBe('Cart is empty');
   });
 
-  it('creates an order with items for an authenticated user', async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: 'user-123', email: 'customer@example.com' } },
-      error: null,
-    });
+  it('rejects invalid quantities before calling the RPC', async () => {
+    signIn();
 
-    // Mock the orders table chain: from('orders').insert().select().single()
-    const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-abc' },
-      error: null,
-    });
-    const mockSelect = vi.fn().mockReturnValue({ single: mockSingle });
-    const mockOrdersInsert = vi.fn().mockReturnValue({ select: mockSelect });
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 0 }] })
+    );
+    const body = await response.json();
 
-    // Mock the order_items table chain: from('order_items').insert()
-    const mockOrderItemsInsert = vi.fn().mockResolvedValue({ error: null });
+    expect(response.status).toBe(400);
+    expect(body.error).toContain('GB-12');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
 
-    // Mock products lookup for server-side repricing
-    const mockProductsIn = vi.fn().mockResolvedValue({
-      data: [
-        { sku: 'GB-12', name: 'Golf Balls', sell_price: 29.99, is_visible: true, status: 'active' },
-        { sku: 'GB-13', name: 'Tees', sell_price: 9.5, is_visible: true, status: 'active' },
-      ],
-      error: null,
-    });
-    const mockProductsSelect = vi.fn().mockReturnValue({ in: mockProductsIn });
+  it('creates the order via create_order RPC, ignoring client prices', async () => {
+    signIn();
+    mockRpcSuccess();
 
-    // from() returns different objects based on the table name
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'orders') {
-        return { insert: mockOrdersInsert };
-      }
-      if (table === 'order_items') {
-        return { insert: mockOrderItemsInsert };
-      }
-      if (table === 'products') {
-        return { select: mockProductsSelect };
-      }
-      return {};
-    });
-
-    // Client claims a $0.01 price; server must reprice to $29.99.
-    const request = createOrderRequest([
-      { sku: 'GB-12', quantity: 2, price: 0.01 },
-    ]);
-    const response = await POST(request);
+    // Client claims a $0.01 price; it must not reach the RPC.
+    const response = await POST(
+      createOrderRequest({
+        items: [{ sku: 'GB-12', quantity: 2, price: 0.01 }],
+        po_number: 'PO-42',
+        delivery_address: '1 Fairway Dr',
+        notes: 'Gate code 1234',
+      })
+    );
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
     expect(body.orderId).toBe('order-abc');
+    expect(body.orderNumber).toBe('GC-1001');
+    expect(body.total).toBe(59.98);
+    expect(body.items).toHaveLength(1);
 
-    // Verify the order was created with the correct user_id, email, and status
-    // The route inserts an array of records
-    expect(mockOrdersInsert).toHaveBeenCalledWith([
-      {
-        user_id: 'user-123',
-        user_email: 'customer@example.com',
-        status: 'pending',
-      },
-    ]);
-
-    // Verify order items were inserted with the correct payload
-    expect(mockOrderItemsInsert).toHaveBeenCalledWith([
-      {
-        order_id: 'order-abc',
-        sku: 'GB-12',
-        quantity: 2,
-        price_at_purchase: 29.99,
-      },
-    ]);
+    expect(mockRpc).toHaveBeenCalledWith('create_order', {
+      p_items: [{ sku: 'GB-12', quantity: 2 }],
+      p_po_number: 'PO-42',
+      p_delivery_address: '1 Fairway Dr',
+      p_notes: 'Gate code 1234',
+    });
+    // No direct table writes: orders only exist via the RPC.
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 
-  it('decrements stock via RPC for each purchased item and still succeeds if the RPC errors', async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: 'user-123' } },
-      error: null,
-    });
+  it('logs both notifications and marks them provider_not_configured without failing the order', async () => {
+    signIn();
+    mockRpcSuccess();
 
-    const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-abc' },
-      error: null,
-    });
-    const mockSelect = vi.fn().mockReturnValue({ single: mockSingle });
-    const mockOrdersInsert = vi.fn().mockReturnValue({ select: mockSelect });
-    const mockOrderItemsInsert = vi.fn().mockResolvedValue({ error: null });
-
-    // Mock products lookup for server-side repricing
-    const mockProductsIn = vi.fn().mockResolvedValue({
-      data: [
-        { sku: 'GB-12', name: 'Golf Balls', sell_price: 29.99, is_visible: true, status: 'active' },
-        { sku: 'GB-13', name: 'Tees', sell_price: 9.5, is_visible: true, status: 'active' },
-      ],
-      error: null,
-    });
-    const mockProductsSelect = vi.fn().mockReturnValue({ in: mockProductsIn });
-
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'orders') {
-        return { insert: mockOrdersInsert };
-      }
-      if (table === 'order_items') {
-        return { insert: mockOrderItemsInsert };
-      }
-      if (table === 'products') {
-        return { select: mockProductsSelect };
-      }
-      return {};
-    });
-
-    // Simulate the RPC failing — order submission must still succeed.
-    mockRpc.mockResolvedValue({ error: { message: 'stock RPC failed' } });
-
-    const request = createOrderRequest([
-      { sku: 'GB-12', quantity: 3, price: 29.99 },
-      { sku: 'GB-13', quantity: 1, price: 9.5 },
-    ]);
-    const response = await POST(request);
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 2 }] })
+    );
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
-    expect(mockRpc).toHaveBeenCalledWith('decrement_product_stock', { p_sku: 'GB-12', p_qty: 3 });
-    expect(mockRpc).toHaveBeenCalledWith('decrement_product_stock', { p_sku: 'GB-13', p_qty: 1 });
+
+    const queueCalls = mockRpc.mock.calls.filter(
+      ([name]) => name === 'queue_order_notification'
+    );
+    expect(queueCalls).toHaveLength(2);
+    expect(queueCalls[0][1]).toMatchObject({
+      p_order_id: 'order-abc',
+      p_kind: 'new_order_admin',
+      p_recipient: 'arrowheadcolin@gmail.com',
+    });
+    expect(queueCalls[1][1]).toMatchObject({
+      p_kind: 'order_confirmation',
+      p_recipient: 'customer@example.com',
+    });
+
+    const markCalls = mockRpc.mock.calls.filter(
+      ([name]) => name === 'mark_order_notification'
+    );
+    expect(markCalls).toHaveLength(2);
+    for (const [, args] of markCalls) {
+      expect(args).toMatchObject({
+        p_status: 'failed',
+        p_error: 'provider_not_configured',
+      });
+    }
   });
-});
-describe('POST /api/order availability', () => {
-  it('rejects hidden or unknown SKUs', async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: 'user-123', email: 'customer@example.com' } },
-      error: null,
+
+  it('still succeeds when notification logging fails', async () => {
+    signIn();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'create_order') return { data: CREATED_ORDER, error: null };
+      return { data: null, error: { message: 'notification log unavailable' } };
     });
-    const mockProductsIn = vi.fn().mockResolvedValue({
-      data: [
-        { sku: 'HIDDEN-1', name: 'Hidden', sell_price: null, is_visible: false, status: 'active' },
-      ],
-      error: null,
-    });
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'products') {
-        return { select: vi.fn().mockReturnValue({ in: mockProductsIn }) };
-      }
-      return {};
-    });
-    const response = await POST(createOrderRequest([
-      { sku: 'HIDDEN-1', quantity: 1, price: 0.01 },
-    ]));
+
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 1 }] })
+    );
     const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.orderNumber).toBe('GC-1001');
+  });
+
+  it('returns 400 listing unavailable SKUs from the RPC', async () => {
+    signIn();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'create_order') {
+        return {
+          data: null,
+          error: {
+            message: 'Some items are not available to order: HIDDEN-1, GONE-2',
+          },
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const response = await POST(
+      createOrderRequest({
+        items: [
+          { sku: 'HIDDEN-1', quantity: 1 },
+          { sku: 'GONE-2', quantity: 1 },
+        ],
+      })
+    );
+    const body = await response.json();
+
     expect(response.status).toBe(400);
     expect(body.error).toContain('HIDDEN-1');
+    expect(body.error).toContain('GONE-2');
+  });
+
+  it('returns 403 when the account is pending approval (Step 4)', async () => {
+    signIn();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'create_order') {
+        return {
+          data: null,
+          error: {
+            message:
+              'Account pending approval: ordering unlocks once your account is approved. You can browse the catalog meanwhile.',
+          },
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 1 }] })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(403);
+    expect(body.error).toContain('pending approval');
+  });
+
+  it('returns 403 when the account is disabled (Step 4)', async () => {
+    signIn();
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: {
+        message:
+          'Account disabled: ordering is unavailable. Please contact GCore support.',
+      },
+    });
+
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 1 }] })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(403);
+    expect(body.error).toContain('disabled');
+  });
+
+  it('returns a generic 500 for unexpected RPC failures', async () => {
+    signIn();
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: 'relation "orders" does not exist' },
+    });
+
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 1 }] })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body.error).not.toContain('relation');
   });
 });

@@ -17,14 +17,19 @@ vi.mock('next/headers', () => ({
 // Mock Supabase before importing the route
 const mockFrom = vi.fn();
 const mockSelect = vi.fn();
-const mockNeq = vi.fn();
+const mockOrder = vi.fn();
 const mockRange = vi.fn();
 const mockGetUser = vi.fn();
+// Step 4 approval gate: is_approved RPC + own-profile status read.
+const mockRpc = vi.fn();
+const mockProfileSelect = vi.fn();
+const mockProfileEq = vi.fn();
+const mockProfileMaybeSingle = vi.fn();
 
-// The route calls: from('products').select(...).neq('status', 'archived').range(0, 9999)
+// The route pages: from('products').select(...).order('sku').range(from, to)
 mockFrom.mockReturnValue({ select: mockSelect });
-mockSelect.mockReturnValue({ neq: mockNeq });
-mockNeq.mockReturnValue({ range: mockRange });
+mockSelect.mockReturnValue({ order: mockOrder });
+mockOrder.mockReturnValue({ range: mockRange });
 mockRange.mockResolvedValue({
   data: [
     { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99, sell_price: 29.99, is_visible: true },
@@ -39,6 +44,7 @@ vi.mock('@supabase/ssr', () => ({
       getUser: mockGetUser,
     },
     from: mockFrom,
+    rpc: mockRpc,
   })),
 }));
 
@@ -73,9 +79,22 @@ describe('POST /api/scan', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useRealTimers();
-    mockFrom.mockReturnValue({ select: mockSelect });
-    mockSelect.mockReturnValue({ neq: mockNeq });
-    mockNeq.mockReturnValue({ range: mockRange });
+    // Approved by default so existing scan-behavior tests are
+    // unaffected; approval-gate tests below override per-case.
+    mockRpc.mockResolvedValue({ data: true, error: null });
+    mockProfileSelect.mockReturnValue({ eq: mockProfileEq });
+    mockProfileEq.mockReturnValue({ maybeSingle: mockProfileMaybeSingle });
+    mockProfileMaybeSingle.mockResolvedValue({
+      data: { approval_status: 'approved' },
+      error: null,
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'profiles'
+        ? { select: mockProfileSelect }
+        : { select: mockSelect }
+    );
+    mockSelect.mockReturnValue({ order: mockOrder });
+    mockOrder.mockReturnValue({ range: mockRange });
     mockRange.mockResolvedValue({
       data: [
         { sku: 'GB-12', name: 'Golf Balls (Pack of 12)', base_price: 29.99, sell_price: 29.99, is_visible: true },
@@ -218,7 +237,10 @@ describe('POST /api/scan', () => {
     expect(response.status).toBe(200);
     expect(body.match_found).toBe(true);
     expect(body.confidence).toBe(70);
-    expect(body.reasoning).toContain('Low confidence match');
+    // Step 5: <85% is flagged for review routing in the UI.
+    expect(body.needs_review).toBe(true);
+    expect(body.reasoning).toContain('Possible match');
+    expect(body.reasoning).toContain('verify');
     expect(body.product_details).toEqual({
       sku: 'GB-12',
       name: 'Golf Balls (Pack of 12)',
@@ -241,7 +263,10 @@ describe('POST /api/scan', () => {
     const body = await response.json();
 
     expect(body.match_found).toBe(false);
-    expect(body.reasoning).toBe('AI hallucinated a SKU not in the catalog.');
+    expect(body.matched_sku).toBeNull();
+    // Friendly copy only — no internal "hallucinated SKU" wording.
+    expect(body.reasoning).toContain("couldn't confidently match");
+    expect(body.reasoning).not.toContain('hallucinated');
   });
 
   it('returns no match when AI does not find a match', async () => {
@@ -291,7 +316,38 @@ describe('POST /api/scan', () => {
 
     expect(response.status).toBe(200);
     expect(body.match_found).toBe(false);
-    expect(body.reasoning).toContain('unparseable');
+    expect(body.reasoning).toContain("couldn't identify");
+    expect(body.reasoning).not.toContain('unparseable');
+  });
+
+  it('never returns raw provider error text', async () => {
+    mockGenerateContent.mockRejectedValue(
+      new Error('Gemini API key invalid: projects/123/locations/us-central1')
+    );
+
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+
+    expect(body.match_found).toBe(false);
+    expect(body.reasoning).not.toContain('Gemini');
+    expect(body.error).not.toContain('projects/123');
+    expect(body.reasoning).toContain('Something went wrong');
+  });
+
+  it('says the catalog is being stocked when nothing is visible yet', async () => {
+    mockRange.mockResolvedValue({
+      data: [
+        { sku: 'HIDDEN-1', name: 'Hidden Distributor Item', sell_price: null, is_visible: false },
+      ],
+      error: null,
+    });
+
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+
+    expect(body.match_found).toBe(false);
+    expect(body.reasoning).toContain('still being stocked');
+    expect(mockGenerateContent).not.toHaveBeenCalled();
   });
 
   it('returns a timeout error when AI takes too long', async () => {
@@ -312,6 +368,12 @@ describe('POST /api/scan', () => {
 });
 describe('POST /api/scan hidden products', () => {
   it('never matches a hidden product even if the AI names it', async () => {
+    mockRpc.mockResolvedValue({ data: true, error: null });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'profiles'
+        ? { select: mockProfileSelect }
+        : { select: mockSelect }
+    );
     mockGetUser.mockResolvedValue({ data: { user: { id: 'user-123' } }, error: null });
     mockRange.mockResolvedValue({
       data: [
@@ -333,5 +395,81 @@ describe('POST /api/scan hidden products', () => {
     const body = await response.json();
     expect(body.match_found).toBe(false);
     expect(body.product_details).toBeUndefined();
+  });
+});
+
+describe('POST /api/scan approval gate (Step 4)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockProfileSelect.mockReturnValue({ eq: mockProfileEq });
+    mockProfileEq.mockReturnValue({ maybeSingle: mockProfileMaybeSingle });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'profiles'
+        ? { select: mockProfileSelect }
+        : { select: mockSelect }
+    );
+    mockSelect.mockReturnValue({ order: mockOrder });
+    mockOrder.mockReturnValue({ range: mockRange });
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: 'pending-user' } },
+      error: null,
+    });
+  });
+
+  it('returns 403 for a pending account without calling the AI', async () => {
+    mockRpc.mockResolvedValue({ data: false, error: null });
+    mockProfileMaybeSingle.mockResolvedValue({
+      data: { approval_status: 'pending' },
+      error: null,
+    });
+
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(403);
+    expect(body.error).toContain('awaiting approval');
+    expect(body.approval_status).toBe('pending');
+    expect(mockGenerateContent).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 with the disabled message for a disabled account', async () => {
+    mockRpc.mockResolvedValue({ data: false, error: null });
+    mockProfileMaybeSingle.mockResolvedValue({
+      data: { approval_status: 'disabled' },
+      error: null,
+    });
+
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(403);
+    expect(body.error).toContain('disabled');
+    expect(body.approval_status).toBe('disabled');
+    expect(mockGenerateContent).not.toHaveBeenCalled();
+  });
+
+  it('treats a missing profile as pending', async () => {
+    mockRpc.mockResolvedValue({ data: false, error: null });
+    mockProfileMaybeSingle.mockResolvedValue({ data: null, error: null });
+
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(403);
+    expect(body.approval_status).toBe('pending');
+  });
+
+  it('fails closed with 500 when the approval check errors', async () => {
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: 'function is_approved does not exist' },
+    });
+
+    const response = await POST(createMockRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body.error).not.toContain('is_approved');
+    expect(mockGenerateContent).not.toHaveBeenCalled();
   });
 });

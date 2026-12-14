@@ -11,10 +11,15 @@ type OrderItemSummary = {
 
 type OrderSummary = {
   id: string;
+  order_number: string | null;
   user_id: string;
   user_email: string | null;
   status: OrderStatus;
   created_at: string;
+  total: number;
+  po_number: string | null;
+  delivery_address: string | null;
+  notes: string | null;
   order_items: OrderItemSummary[];
 };
 
@@ -30,7 +35,9 @@ export async function GET(request: Request) {
 
     let query = supabase
       .from('orders')
-      .select('id, user_id, user_email, status, created_at, order_items(id, sku, quantity, price_at_purchase)');
+      .select(
+        'id, order_number, user_id, user_email, status, created_at, total, po_number, delivery_address, notes, order_items(id, sku, quantity, price_at_purchase)'
+      );
 
     if (statusParam) {
       if (!VALID_ORDER_STATUSES.includes(statusParam as (typeof VALID_ORDER_STATUSES)[number])) {
@@ -52,18 +59,30 @@ export async function GET(request: Request) {
       const status: OrderStatus = VALID_ORDER_STATUSES.includes(order.status as OrderStatus)
         ? (order.status as OrderStatus)
         : 'pending';
+      const items = (order.order_items ?? []).map((item: OrderItemSummary) => ({
+        sku: item.sku,
+        quantity: item.quantity,
+        price_at_purchase: item.price_at_purchase,
+      }));
+      const computedTotal = items.reduce(
+        (sum, item) => sum + item.quantity * item.price_at_purchase,
+        0
+      );
 
       return {
         id: order.id,
+        order_number: order.order_number ?? null,
         user_id: order.user_id,
         user_email: order.user_email ?? null,
         status,
         created_at: order.created_at,
-        order_items: (order.order_items ?? []).map((item: OrderItemSummary) => ({
-          sku: item.sku,
-          quantity: item.quantity,
-          price_at_purchase: item.price_at_purchase,
-        })),
+        // Stored server total; fall back to the line sum for any
+        // legacy row the migration backfill could not price.
+        total: order.total && order.total > 0 ? order.total : computedTotal,
+        po_number: order.po_number ?? null,
+        delivery_address: order.delivery_address ?? null,
+        notes: order.notes ?? null,
+        order_items: items,
       };
     }) satisfies OrderSummary[];
 

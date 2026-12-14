@@ -12,11 +12,15 @@ export type OrderHistoryItem = {
 
 export type OrderHistoryRecord = {
   id: string;
+  order_number?: string | null;
   status: OrderStatus;
   created_at: string;
   updated_at?: string;
   item_count: number;
   total: number;
+  po_number?: string | null;
+  delivery_address?: string | null;
+  notes?: string | null;
   items: OrderHistoryItem[];
 };
 

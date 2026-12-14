@@ -2,12 +2,15 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { AdminOrdersTable } from './AdminOrdersTable';
+import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminCatalogTable } from './AdminCatalogTable';
+import { AdminCategoryCleanup } from './AdminCategoryCleanup';
 import { AdminImportPreview } from './AdminImportPreview';
 import { AdminFleetTable } from './AdminFleetTable';
 import { AdminActivityTable } from './AdminActivityTable';
+import { AdminCustomersTable } from './AdminCustomersTable';
 import { ProductScanner } from './ProductScanner';
-import type { AdminOrderSummary, AdminCatalogRecord } from '@/src/lib/types/admin';
+import type { AdminOrderSummary, AdminCatalogRecord, AdminOrderNotification } from '@/src/lib/types/admin';
 import type { AdminAuditLogEntry } from '@/app/api/admin/auditLog';
 import type { OrderStatus } from '@/src/lib/types/orders';
 import type { GolfCartFleetRow } from '@/src/lib/types/golfCart';
@@ -25,8 +28,11 @@ export function AdminDashboardClient() {
   const [catalog, setCatalog] = useState<AdminCatalogRecord[]>([]);
   const [fleet, setFleet] = useState<GolfCartFleetRow[]>([]);
   const [activity, setActivity] = useState<AdminAuditLogEntry[]>([]);
+  const [notifications, setNotifications] = useState<AdminOrderNotification[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(true);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'orders' | 'catalog' | 'fleet' | 'activity' | 'scanner'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'customers' | 'catalog' | 'fleet' | 'activity' | 'scanner'>('orders');
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -61,10 +67,31 @@ export function AdminDashboardClient() {
       setOrders(ordersData.orders ?? []);
       setCatalog(catalogData.catalog ?? []);
       setFleet(fleetData.fleet ?? []);
+
+      // Undelivered notifications load independently: a failure here
+      // (e.g. migration not applied yet) must not blank the dashboard.
+      try {
+        const notificationsResponse = await fetch('/api/admin/notifications');
+        if (!notificationsResponse.ok) {
+          throw new Error('Unable to load order notifications');
+        }
+        const notificationsData = await notificationsResponse.json();
+        setNotifications(notificationsData.notifications ?? []);
+        setNotificationsError(null);
+      } catch (notificationsLoadError) {
+        setNotificationsError(
+          notificationsLoadError instanceof Error
+            ? notificationsLoadError.message
+            : 'Unable to load order notifications'
+        );
+      } finally {
+        setNotificationsLoading(false);
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Failed to load admin data');
     } finally {
       setLoading(false);
+      setNotificationsLoading(false);
     }
   }, [statusFilter]);
 
@@ -135,6 +162,13 @@ export function AdminDashboardClient() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('customers')}
+            className={`rounded-full px-4 py-2 text-sm font-semibold transition ${activeTab === 'customers' ? 'bg-[#39FF14] text-[#101210] shadow-[0_0_20px_rgba(57,255,20,0.18)]' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}
+          >
+            Customers
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('catalog')}
             className={`rounded-full px-4 py-2 text-sm font-semibold transition ${activeTab === 'catalog' ? 'bg-[#39FF14] text-[#101210] shadow-[0_0_20px_rgba(57,255,20,0.18)]' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}
           >
@@ -173,7 +207,7 @@ export function AdminDashboardClient() {
         <div className="relative w-full max-w-xs">
           <input
             type="text"
-            placeholder={`Search ${activeTab === 'orders' ? 'orders…' : activeTab === 'fleet' ? 'fleet…' : activeTab === 'activity' ? 'activity…' : 'catalog…'}`}
+            placeholder={`Search ${activeTab === 'orders' ? 'orders…' : activeTab === 'customers' ? 'customers…' : activeTab === 'fleet' ? 'fleet…' : activeTab === 'activity' ? 'activity…' : 'catalog…'}`}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full rounded-xl border border-white/10 bg-[#1b1d20]/80 px-4 py-2.5 pl-9 text-sm text-white placeholder:text-slate-500 focus:border-[#39FF14]/40 focus:outline-none"
@@ -217,12 +251,21 @@ export function AdminDashboardClient() {
       ) : null}
 
       {activeTab === 'orders' ? (
-        <AdminOrdersTable
-          orders={orders}
-          loading={loading}
-          onRefresh={loadData}
-          searchQuery={searchQuery}
-        />
+        <div className="flex flex-col gap-6">
+          <AdminNotificationsPanel
+            notifications={notifications}
+            loading={notificationsLoading}
+            loadError={notificationsError}
+          />
+          <AdminOrdersTable
+            orders={orders}
+            loading={loading}
+            onRefresh={loadData}
+            searchQuery={searchQuery}
+          />
+        </div>
+      ) : activeTab === 'customers' ? (
+        <AdminCustomersTable searchQuery={searchQuery} />
       ) : activeTab === 'scanner' ? (
         <ProductScanner />
       ) : activeTab === 'fleet' ? (
@@ -239,21 +282,25 @@ export function AdminDashboardClient() {
           searchQuery={searchQuery}
         />
       ) : (
-        <section className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
-          <AdminCatalogTable
-            catalog={catalog}
-            loading={loading}
-            onRefresh={loadData}
-            searchQuery={searchQuery}
-          />
-
-          <div className="rounded-2xl border border-white/10 bg-[#1b1d20]/95 p-6 shadow-[0_12px_45px_rgba(0,0,0,0.35)]">
-            <AdminImportPreview
-              onImported={loadData}
-              visibleSkus={catalog.filter((item) => item.is_visible).map((item) => item.sku)}
+        <div className="space-y-6">
+          <section className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
+            <AdminCatalogTable
+              catalog={catalog}
+              loading={loading}
+              onRefresh={loadData}
+              searchQuery={searchQuery}
             />
-          </div>
-        </section>
+
+            <div className="rounded-2xl border border-white/10 bg-[#1b1d20]/95 p-6 shadow-[0_12px_45px_rgba(0,0,0,0.35)]">
+              <AdminImportPreview
+                onImported={loadData}
+                visibleSkus={catalog.filter((item) => item.is_visible).map((item) => item.sku)}
+              />
+            </div>
+          </section>
+
+          <AdminCategoryCleanup onChanged={loadData} />
+        </div>
       )}
     </div>
   );

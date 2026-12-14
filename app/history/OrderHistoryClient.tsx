@@ -21,9 +21,9 @@ export function OrderHistoryClient() {
   const [reorderingId, setReorderingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, durationMs = 3000) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+    setTimeout(() => setToast(null), durationMs);
   };
 
   const loadOrders = useCallback(async () => {
@@ -62,10 +62,16 @@ export function OrderHistoryClient() {
       if (!res.ok) {
         throw new Error(data.error || 'Failed to reorder');
       }
-      showToast('Order reordered — a new PO has been created');
+      showToast(
+        data.orderNumber
+          ? `Reordered as ${data.orderNumber} — $${Number(data.total ?? 0).toFixed(2)} at current prices`
+          : 'Order reordered — a new PO has been created'
+      );
       await loadOrders();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Failed to reorder');
+      // Reorder rejections list the unavailable SKUs; give the
+      // customer time to read them.
+      showToast(e instanceof Error ? e.message : 'Failed to reorder', 8000);
     } finally {
       setReorderingId(null);
     }
@@ -177,7 +183,7 @@ export function OrderHistoryClient() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs text-slate-400">#{order.id.slice(0, 8)}</span>
+                        <span className="font-mono text-xs text-slate-400">{order.order_number ?? `#${order.id.slice(0, 8)}`}</span>
                         <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide ${STATUS_COLORS[order.status] ?? 'bg-white/10 text-slate-400 border-white/10'}`}>
                           {order.status}
                         </span>
@@ -223,6 +229,14 @@ export function OrderHistoryClient() {
                         </div>
                       ))}
                     </div>
+
+                    {(order.po_number || order.delivery_address || order.notes) && (
+                      <div className="mt-3 space-y-1 border-t border-white/10 pt-3 text-sm text-slate-400">
+                        {order.po_number && <p>PO number: <span className="text-slate-200">{order.po_number}</span></p>}
+                        {order.delivery_address && <p>Delivery: <span className="text-slate-200">{order.delivery_address}</span></p>}
+                        {order.notes && <p>Notes: <span className="text-slate-200">{order.notes}</span></p>}
+                      </div>
+                    )}
 
                     {/* Reorder button */}
                     <button

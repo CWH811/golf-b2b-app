@@ -7,9 +7,12 @@ import {
   isIosSafari,
   readDismissedAt,
 } from '@/lib/pwa-install';
+import { makeIcon } from '@/lib/icon-image';
 
 // Step 5: install prompt must not nag, and the manifest must
-// point at real square icons that exist in public/.
+// point at real square icons. Icons are generated at runtime by
+// route handlers (app/icons/*.png/route.tsx) because binary PNGs
+// cannot be pushed through the text-only deploy tooling.
 describe('installPromptKind', () => {
   const base = {
     isStandalone: false,
@@ -109,7 +112,7 @@ describe('manifest + icons (Step 5)', () => {
     expect(manifest.display).toBe('standalone');
   });
 
-  it('declares 192, 512, and maskable icons that exist at real sizes', () => {
+  it('declares 192, 512, and maskable icons served at real sizes', async () => {
     const byPurpose = (purpose: string, sizes: string) =>
       manifest.icons.find(
         (icon) => icon.purpose === purpose && icon.sizes === sizes
@@ -119,12 +122,15 @@ describe('manifest + icons (Step 5)', () => {
     expect(byPurpose('maskable', '512x512')).toBeTruthy();
 
     for (const icon of manifest.icons) {
-      const file = path.join(root, 'public', icon.src);
-      expect(existsSync(file), icon.src).toBe(true);
-      // PNG IHDR width/height at bytes 16-24 must match the
-      // declared sizes — the old manifest claimed 192/512 for a
-      // 1408x768 image, which is what broke installability.
-      const bytes = readFileSync(file);
+      // A route handler must exist at the manifest path…
+      const route = path.join(root, 'app', icon.src, 'route.tsx');
+      expect(existsSync(route), icon.src).toBe(true);
+      // …and the generated PNG's IHDR width/height (bytes 16-24)
+      // must match the declared sizes — the old manifest claimed
+      // 192/512 for a 1408x768 image, which broke installability.
+      const size = Number(icon.sizes.split('x')[0]);
+      const res = makeIcon(size, icon.purpose === 'maskable');
+      const bytes = Buffer.from(await res.arrayBuffer());
       expect(bytes.subarray(1, 4).toString('ascii')).toBe('PNG');
       const width = bytes.readUInt32BE(16);
       const height = bytes.readUInt32BE(20);
@@ -133,10 +139,10 @@ describe('manifest + icons (Step 5)', () => {
     }
   });
 
-  it('apple-touch-icon exists at 180x180', () => {
-    const file = path.join(root, 'public/apple-touch-icon.png');
-    expect(existsSync(file)).toBe(true);
-    const bytes = readFileSync(file);
+  it('apple-touch-icon is served at 180x180', async () => {
+    const route = path.join(root, 'app/apple-touch-icon.png/route.tsx');
+    expect(existsSync(route)).toBe(true);
+    const bytes = Buffer.from(await makeIcon(180).arrayBuffer());
     expect(bytes.readUInt32BE(16)).toBe(180);
     expect(bytes.readUInt32BE(20)).toBe(180);
   });

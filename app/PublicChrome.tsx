@@ -1,6 +1,6 @@
 // Step 5: shared header/footer for the public pages (landing,
-// terms, privacy) so a signed-out visitor always sees who operates
-// GCore and how to reach a human. Dark-concrete theme, same
+// terms, privacy) so a signed-out visitor always sees what
+// GCore is and how to reach a human. Dark-concrete theme, same
 // palette as the signed-in app.
 
 import Link from 'next/link';
@@ -12,9 +12,6 @@ export function PublicHeader() {
       <Link href="/" className="flex items-baseline gap-3">
         <span className="text-lg font-black uppercase tracking-[0.28em] text-white">
           G<span className="text-[#39FF14]">Core</span>
-        </span>
-        <span className="hidden text-[0.65rem] font-bold uppercase tracking-[0.2em] text-slate-400 sm:block">
-          by {OPERATOR_NAME}
         </span>
       </Link>
       <nav className="flex items-center gap-2 text-sm font-semibold">
@@ -41,8 +38,8 @@ export function PublicFooter() {
     <footer className="relative z-10 w-full max-w-5xl px-5 pb-10 pt-4 text-sm text-slate-400">
       <div className="flex flex-col gap-3 border-t border-white/10 pt-6 sm:flex-row sm:items-center sm:justify-between">
         <p>
-          © {year} {OPERATOR_NAME}, {OPERATOR_LOCATION}. GCore is our
-          ordering portal for golf course operations teams.
+          © {year} {OPERATOR_NAME}, {OPERATOR_LOCATION}. An ordering
+          portal for golf course operations teams.
         </p>
         <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 font-semibold">
           <Link href="/terms" className="transition hover:text-[#39FF14]">

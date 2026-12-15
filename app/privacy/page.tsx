@@ -5,7 +5,7 @@ import { LegalPage, LegalSection } from '../LegalPage';
 export const metadata: Metadata = {
   title: 'Privacy Policy',
   description:
-    'What data GCore collects, why, and who it is shared with. Plain-language pilot privacy policy from Arrowhead Resellers.',
+    'What data GCore collects, why, and who it is shared with. Plain-language pilot privacy policy from GCore.',
   alternates: { canonical: '/privacy' },
 };
 
@@ -14,7 +14,7 @@ export default function PrivacyPage() {
     <LegalPage
       title="Privacy Policy"
       updated="December 13, 2026"
-      intro={`GCore is operated by ${OPERATOR_NAME} in ${OPERATOR_LOCATION} and is currently in a pilot phase. This page explains, in plain language, what information GCore collects and what we do with it. The short version: we collect what we need to approve your account and fulfill your orders, and we do not sell your data.`}
+      intro={`GCore is based in ${OPERATOR_LOCATION} and is currently in a pilot phase. This page explains, in plain language, what information GCore collects and what we do with it. The short version: we collect what we need to approve your account and fulfill your orders, and we do not sell your data.`}
     >
       <LegalSection title="What we collect">
         <p>

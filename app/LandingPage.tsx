@@ -6,7 +6,7 @@
 // Southern Links before fulfillment — no customer names or
 // testimonials, and no promises about response times. It says what
 // GCore is, who it is for, and exactly how a course gets access:
-// request an account, Arrowhead approves it, then order.
+// request an account, GCore approves it, then order.
 
 import Image from 'next/image';
 import Link from 'next/link';
@@ -90,7 +90,7 @@ export function LandingPage() {
         <p className="mt-4 max-w-2xl text-base leading-relaxed text-slate-300">
           GCore is a private ordering portal for golf course operations
           teams — superintendents, pro shop staff, and anyone who keeps a
-          course stocked — built and run by {OPERATOR_NAME} in{' '}
+          course stocked — built and run in{' '}
           {OPERATOR_LOCATION}. Browse the catalog, identify a part from a
           photo, and place your order without the phone tag.
         </p>

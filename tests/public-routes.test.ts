@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isPublicPath } from '@/lib/public-routes';
-import { SUPPORT_EMAIL } from '@/lib/site';
+import { OPERATOR_NAME, SITE_DESCRIPTION, SUPPORT_EMAIL } from '@/lib/site';
 import sitemap from '@/app/sitemap';
 import robots from '@/app/robots';
 
@@ -64,5 +66,24 @@ describe('sitemap/robots (Step 5)', () => {
 describe('public contact email', () => {
   it('displays info@gcoregolf.com (footer, landing, terms, privacy)', () => {
     expect(SUPPORT_EMAIL).toBe('info@gcoregolf.com');
+  });
+});
+
+describe('operator identity', () => {
+  it('is GCore only — no employer/company references (Colin, 2026-12-15)', () => {
+    expect(OPERATOR_NAME).toBe('GCore');
+    expect(SITE_DESCRIPTION.startsWith('GCore is an ordering portal')).toBe(true);
+    // The spots fixed by hand in 2026-12-15 must stay clean too.
+    const banned = new RegExp(['arrow', 'head'].join(''), 'i');
+    for (const file of [
+      'lib/site.ts',
+      'public/manifest.webmanifest',
+      'app/terms/page.tsx',
+      'app/privacy/page.tsx',
+      'app/LandingPage.tsx',
+      'app/PublicChrome.tsx',
+    ]) {
+      expect(readFileSync(join(process.cwd(), file), 'utf8'), file).not.toMatch(banned);
+    }
   });
 });

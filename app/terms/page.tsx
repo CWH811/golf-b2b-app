@@ -6,7 +6,7 @@ import { LegalPage, LegalSection } from '../LegalPage';
 export const metadata: Metadata = {
   title: 'Terms of Use',
   description:
-    'Plain-language pilot terms for GCore, the golf course supply ordering portal operated by Arrowhead Resellers.',
+    'Plain-language pilot terms for GCore, the golf course supply ordering portal.',
   alternates: { canonical: '/terms' },
 };
 
@@ -15,7 +15,7 @@ export default function TermsPage() {
     <LegalPage
       title="Terms of Use"
       updated="December 13, 2026"
-      intro={`GCore is a golf course supply ordering portal operated by ${OPERATOR_NAME} in ${OPERATOR_LOCATION}. It is currently in a pilot phase with a small number of courses, so these are plain-language pilot terms rather than a long legal document. They describe how GCore works today; as the pilot grows, we will update them and note the change here.`}
+      intro={`GCore is a golf course supply ordering portal based in ${OPERATOR_LOCATION}. It is currently in a pilot phase with a small number of courses, so these are plain-language pilot terms rather than a long legal document. They describe how GCore works today; as the pilot grows, we will update them and note the change here.`}
     >
       <LegalSection title="Who can use GCore">
         <p>

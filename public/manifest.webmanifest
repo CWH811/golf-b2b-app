@@ -1,7 +1,7 @@
 {
   "name": "GCore — Golf Course Supply Ordering",
   "short_name": "GCore",
-  "description": "GCore is Arrowhead Resellers' ordering portal for golf course operations teams: browse the catalog, identify parts from a photo, and place supply orders.",
+  "description": "GCore is an ordering portal for golf course operations teams: browse the catalog, identify parts from a photo, and place supply orders.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

@@ -71,12 +71,24 @@ export interface OrderNotificationSendResultLike {
 /** Where new-order alerts go unless ORDER_NOTIFY_EMAIL overrides it. */
 export const DEFAULT_ORDER_NOTIFY_EMAIL = 'arrowheadcolin@gmail.com';
 
+/**
+ * Where replies to notification emails go unless
+ * NOTIFY_REPLY_TO_EMAIL overrides it. The From address
+ * (NOTIFY_FROM_EMAIL, e.g. "GCore <info@gcoregolf.com>") has no
+ * mailbox, so replies forward to Colin's inbox.
+ */
+export const DEFAULT_NOTIFY_REPLY_TO_EMAIL = 'arrowheadcolin@gmail.com';
+
 export const PROVIDER_NOT_CONFIGURED = 'provider_not_configured';
 
 type Env = Record<string, string | undefined>;
 
 export function orderNotifyEmail(env: Env = process.env): string {
   return env.ORDER_NOTIFY_EMAIL?.trim() || DEFAULT_ORDER_NOTIFY_EMAIL;
+}
+
+export function notifyReplyToEmail(env: Env = process.env): string {
+  return env.NOTIFY_REPLY_TO_EMAIL?.trim() || DEFAULT_NOTIFY_REPLY_TO_EMAIL;
 }
 
 export function isEmailProviderConfigured(env: Env = process.env): boolean {
@@ -224,6 +236,7 @@ async function deliverViaResend(
       body: JSON.stringify({
         from: env.NOTIFY_FROM_EMAIL?.trim(),
         to: [notification.recipient],
+        reply_to: notifyReplyToEmail(env),
         subject: notification.subject,
         text: notification.text,
       }),

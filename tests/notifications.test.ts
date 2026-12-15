@@ -4,6 +4,7 @@ import {
   buildStatusNotification,
   confirmationEmailStatus,
   isEmailProviderConfigured,
+  notifyReplyToEmail,
   orderNotifyEmail,
   sendOrderNotifications,
   type NotificationRpcClient,
@@ -170,12 +171,48 @@ describe('sendOrderNotifications degradation', () => {
     const payload = JSON.parse(init.body);
     expect(payload.from).toBe('orders@gcoregolf.com');
     expect(payload.to).toEqual(['arrowheadcolin@gmail.com']);
+    // Replies forward to Colin; the From address has no mailbox.
+    expect(payload.reply_to).toBe('arrowheadcolin@gmail.com');
     expect(payload.subject).toContain('GC-1001');
 
     const markCalls = rpc.mock.calls.filter(
       ([name]) => name === 'mark_order_notification'
     );
     expect(markCalls[0][1]).toMatchObject({ p_status: 'sent', p_error: null });
+  });
+
+  it('honors the NOTIFY_REPLY_TO_EMAIL override for reply_to', async () => {
+    expect(notifyReplyToEmail({})).toBe('arrowheadcolin@gmail.com');
+    expect(
+      notifyReplyToEmail({ NOTIFY_REPLY_TO_EMAIL: 'ops@example.com' })
+    ).toBe('ops@example.com');
+
+    const { client } = fakeClient();
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => '',
+    }));
+    await sendOrderNotifications(
+      client,
+      CONTEXT.orderId,
+      buildNewOrderNotifications(CONTEXT, {}),
+      {
+        env: {
+          RESEND_API_KEY: 'test-key',
+          NOTIFY_FROM_EMAIL: 'GCore <info@gcoregolf.com>',
+          NOTIFY_REPLY_TO_EMAIL: 'ops@example.com',
+        },
+        fetchFn: fetchFn as unknown as typeof fetch,
+      }
+    );
+    const [, init] = fetchFn.mock.calls[0] as unknown as [
+      string,
+      { body: string },
+    ];
+    const payload = JSON.parse(init.body);
+    expect(payload.from).toBe('GCore <info@gcoregolf.com>');
+    expect(payload.reply_to).toBe('ops@example.com');
   });
 
   it('marks failed with the provider status when Resend rejects', async () => {

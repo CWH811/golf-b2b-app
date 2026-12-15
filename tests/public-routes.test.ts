@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { isPublicPath } from '@/lib/public-routes';
+import { SUPPORT_EMAIL } from '@/lib/site';
 import sitemap from '@/app/sitemap';
 import robots from '@/app/robots';
 
@@ -57,5 +58,11 @@ describe('sitemap/robots (Step 5)', () => {
     expect(rules.allow).toContain('/privacy');
     expect(rules.disallow).toContain('/admin');
     expect(rules.disallow).toContain('/api');
+  });
+});
+
+describe('public contact email', () => {
+  it('displays info@gcoregolf.com (footer, landing, terms, privacy)', () => {
+    expect(SUPPORT_EMAIL).toBe('info@gcoregolf.com');
   });
 });

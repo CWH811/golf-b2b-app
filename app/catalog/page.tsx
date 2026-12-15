@@ -6,8 +6,8 @@
 // isCustomerVisible() so a misconfigured row can never render.
 //
 // Estimate pricing: sell_price is the distributor list price and is
-// shown as an estimate (lib/pricing); Southern Links confirms the
-// final price before fulfillment. No markups in GCore.
+// shown as an estimate (lib/pricing); the final price is
+// confirmed before fulfillment. No markups in GCore.
 //
 // Pagination: the visible catalog is ~3,090 products, far past
 // PostgREST's 1000-row max-rows cap, so results page server-side

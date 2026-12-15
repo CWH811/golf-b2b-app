@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Generate GCore's square PWA icons from the existing brand asset.
 
-Source: public/logo.jpg — despite the extension it is a 1408x768 PNG
-of the GCORE wordmark on dark concrete. The manifest previously
+SUPERSEDED: PWA icons are generated at runtime (lib/icon-image.tsx)
+and the logo is served from base64 in lib/logo-image.ts via
+app/logo.jpg/route.ts — binary files can't be pushed through the
+text-only deploy tooling. Kept for reference only; the source asset
+below no longer exists as a file. The manifest previously
 pointed at that wide image while claiming 192x192 / 512x512, which
 browsers reject or letterbox. This script crops the square "G" mark
 out of the wordmark and writes proper square icons:

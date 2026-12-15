@@ -35,8 +35,10 @@ export default function TermsPage() {
           Placing an order in GCore sends us an order request with the items
           and quantities you picked, plus any PO number, delivery address,
           or notes you add. There is no online payment in GCore today:
-          after you order, we confirm availability, final pricing, payment,
-          and delivery with you directly, and your order status in the app
+          courses are invoiced when an order ships, and you can reference a
+          PO number on your order at checkout if your course uses them.
+          After you order, we confirm availability, final pricing, and
+          delivery with you directly, and your order status in the app
           reflects where things stand. An order is only final once we have
           confirmed it with you — if something is out of stock, we will
           tell you before anything ships rather than substitute or charge
@@ -89,7 +91,7 @@ export default function TermsPage() {
           Questions about these terms or your account:{' '}
           <a
             href={`mailto:${SUPPORT_EMAIL}`}
-            className="font-semibold text-[#39FF14] hover:underline"
+            className="rounded font-semibold text-[#39FF14] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39FF14] focus-visible:ring-offset-2 focus-visible:ring-offset-[#161719]"
           >
             {SUPPORT_EMAIL}
           </a>

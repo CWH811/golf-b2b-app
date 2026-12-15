@@ -75,7 +75,7 @@ export const DEFAULT_ORDER_NOTIFY_EMAIL = 'arrowheadcolin@gmail.com';
  * Where replies to notification emails go unless
  * NOTIFY_REPLY_TO_EMAIL overrides it. The From address
  * (NOTIFY_FROM_EMAIL, e.g. "GCore <info@gcoregolf.com>") has no
- * mailbox, so replies forward to Colin's inbox.
+ * mailbox, so replies are addressed to Colin's inbox.
  */
 export const DEFAULT_NOTIFY_REPLY_TO_EMAIL = 'arrowheadcolin@gmail.com';
 

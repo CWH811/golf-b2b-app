@@ -6,8 +6,7 @@
 // prices in GCore. Distributors (Standard Golf and Par Aide) supply
 // price lists; the customer-facing `sell_price` is set equal to the
 // distributor LIST price and shown as an ESTIMATE (see lib/pricing).
-// Southern Links sets the actual price internally when Colin sends
-// them the order, then orders from the distributor. The distributor
+// The final price is confirmed before fulfillment. The distributor
 // `list_price` itself lives in the admin-only side table. Imported
 // products load HIDDEN (`is_visible = false`, no sell price) and
 // only become customer-visible once a sell price (= list price) is

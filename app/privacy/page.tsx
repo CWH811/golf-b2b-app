@@ -44,10 +44,10 @@ export default function PrivacyPage() {
 
       <LegalSection title="How we use it">
         <p>
-          To approve and manage accounts, confirm and fulfill orders, send
-          order confirmations and status updates by email, respond when you
-          contact us, and keep the service secure and working. That is the
-          whole list — we do not sell personal information, and we do not
+          To approve and manage accounts, confirm and fulfill orders, use
+          your contact details to confirm availability and fulfillment and
+          handle account and order matters, and keep the service secure
+          and working. That is the whole list — we do not sell personal information, and we do not
           share it for anyone else&apos;s marketing.
         </p>
       </LegalSection>
@@ -56,9 +56,8 @@ export default function PrivacyPage() {
         <p>
           Running GCore involves a small set of service providers who
           process data on our behalf: our hosting and database/auth
-          providers store account and order records, our email provider
-          sends order emails, Google Gemini processes scan photos as
-          described above, and our customer-relationship (CRM) provider
+          providers store account and order records, Google Gemini
+          processes scan photos as described above, and our customer-relationship (CRM) provider
           receives your email address with activity tags (such as sign-in
           and order status) so we can follow up on your account and
           orders. They get only what they need to provide those
@@ -71,23 +70,24 @@ export default function PrivacyPage() {
           Account and order records are kept while your account is active
           and afterwards as ordinary business records (for example, so we
           can answer questions about a past order). If you want your
-          account closed and your personal information deleted, email us
-          and we will take care of it, keeping only what we are required to
-          retain.
+          account closed and your personal information deleted, contact us
+          using the details below; we will keep only what we are required
+          to retain.
         </p>
       </LegalSection>
 
       <LegalSection title="Your choices and contact">
         <p>
           You can ask us what information we hold about you, ask us to
-          correct it, or ask us to delete it. Email{' '}
+          correct it, or ask us to delete it. Contact details for{' '}
+          {OPERATOR_NAME}:{' '}
           <a
             href={`mailto:${SUPPORT_EMAIL}`}
-            className="font-semibold text-[#39FF14] hover:underline"
+            className="rounded font-semibold text-[#39FF14] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39FF14] focus-visible:ring-offset-2 focus-visible:ring-offset-[#161719]"
           >
             {SUPPORT_EMAIL}
-          </a>{' '}
-          and a person at {OPERATOR_NAME} will handle it. If this policy
+          </a>
+          . If this policy
           changes as GCore leaves the pilot phase, the date at the top will
           change and we will describe what is different.
         </p>

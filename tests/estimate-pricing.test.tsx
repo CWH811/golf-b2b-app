@@ -26,7 +26,7 @@ import { useCartStore } from '@/lib/store';
 
 // Estimate pricing contract (Colin, final): no markups, no reseller
 // cost prices; customer prices are distributor list prices labeled
-// as estimates, final price confirmed by Southern Links. These
+// as estimates, final price confirmed before fulfillment. These
 // tests pin the wording on every customer surface that shows a
 // price, plus the catalog's server-side pagination query shape.
 
@@ -131,7 +131,7 @@ const CONTEXT: OrderNotificationContext = {
 describe('estimate pricing wording', () => {
   it('uses the exact final-price note everywhere', () => {
     expect(FINAL_PRICE_NOTE).toBe(
-      'Final price confirmed by Southern Links before fulfillment.'
+      'Final price confirmed before fulfillment.'
     );
     expect(ESTIMATE_PRICING_NOTE).toContain('distributor list prices');
     expect(ESTIMATE_PRICING_NOTE).toContain('estimates');
@@ -159,18 +159,20 @@ describe('estimate pricing wording', () => {
     render(<TermsPage />);
     expect(screen.getByText(/distributor list prices/)).toBeTruthy();
     expect(screen.getByText(/shown as estimates, not final prices/)).toBeTruthy();
-    expect(screen.getByText(new RegExp('Final price confirmed by Southern Links'))).toBeTruthy();
+    expect(screen.getByText(new RegExp('Final price confirmed before fulfillment'))).toBeTruthy();
     expect(screen.queryByText(/prices we intend to charge/)).toBeNull();
   });
 
   it('landing page states estimate pricing', () => {
     render(<LandingPage />);
     expect(
-      screen.getByText(/distributor list prices shown as estimates/)
-    ).toBeTruthy();
+      screen.getAllByText(/distributor list prices shown as estimates/)
+        .length
+    ).toBeGreaterThan(0);
     expect(
-      screen.getByText(/Final price confirmed by Southern Links before fulfillment/)
-    ).toBeTruthy();
+      screen.getAllByText(/Final price confirmed before fulfillment/)
+        .length
+    ).toBeGreaterThan(0);
   });
 });
 

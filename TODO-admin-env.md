@@ -35,15 +35,15 @@ local/dev Supabase projects — the previous "any authenticated user is admin
 in dev" convenience no longer bypasses RLS, so add your dev/test user to
 `admin_users` too if you need admin access locally.
 
-## Custom domain: www.gcoregolf.com (hosted on Hostinger)
+## Custom domain: gcoregolf.com (hosted on Hostinger)
 
-The app reads its canonical URL from `NEXT_PUBLIC_SITE_URL` (see `lib/site.ts`), defaulting to `https://www.gcoregolf.com`.
+The app reads its canonical URL from `NEXT_PUBLIC_SITE_URL` (see `lib/site.ts`), defaulting to `https://gcoregolf.com` (apex).
 
-1. In Vercel: Project Settings → Domains → add `www.gcoregolf.com` (and `gcoregolf.com` if you want the apex to work too).
+1. In Vercel: Project Settings → Domains → add `gcoregolf.com` (apex, canonical) and `www.gcoregolf.com` redirecting to it.
 2. In Hostinger DNS for `gcoregolf.com`, add the records Vercel shows you, typically:
    - `CNAME` `www` → `cname.vercel-dns.com`
    - `A` `@` → `76.76.21.21` (or the apex value Vercel displays — use whatever Vercel's domain screen shows, it can change)
-3. Set `NEXT_PUBLIC_SITE_URL=https://www.gcoregolf.com` in Vercel Project Settings → Environment Variables.
+3. Set `NEXT_PUBLIC_SITE_URL=https://gcoregolf.com` in Vercel Project Settings → Environment Variables.
 4. Redeploy after DNS propagates (can take a few minutes to a few hours).
 
 ## GoHighLevel CRM integration

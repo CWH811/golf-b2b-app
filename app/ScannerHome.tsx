@@ -176,7 +176,7 @@ export default function ScannerPage() {
 
       <div className="w-full max-w-[720px] flex flex-col items-center mt-2 mb-6 relative z-10">
         <div
-          className="relative w-full max-w-[680px] aspect-[16/9] overflow-hidden rounded-3xl shadow-[0_30px_80px_rgba(0,0,0,0.6)]"
+          className="relative w-full max-w-[680px] aspect-[1200/655] overflow-hidden rounded-3xl shadow-[0_30px_80px_rgba(0,0,0,0.6)]"
           style={{
             maskImage: "radial-gradient(ellipse at center, black 40%, transparent 70%)",
             WebkitMaskImage: "radial-gradient(ellipse at center, black 40%, transparent 70%)",
@@ -186,7 +186,7 @@ export default function ScannerPage() {
             src="/logo.jpg"
             alt="GCore Logo"
             fill
-            sizes="720px"
+            sizes="(max-width: 712px) calc(100vw - 2rem), 680px"
             className="object-cover"
             loading="eager"
           />

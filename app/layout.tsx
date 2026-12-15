@@ -39,7 +39,7 @@ export const metadata: Metadata = {
     url: SITE_URL,
     siteName: "GCore",
     type: "website",
-    images: [{ url: "/logo.jpg", width: 1408, height: 768, alt: "GCore — Golf Course Operations Resource Engine" }],
+    images: [{ url: "/logo.jpg", width: 1200, height: 655, alt: "GCore — Golf Course Operations Resource Engine" }],
   },
   twitter: {
     card: "summary_large_image",

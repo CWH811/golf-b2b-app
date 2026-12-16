@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Generated base64 logo data (1,300+ string-concat lines):
+    // linting it is meaningless and its deep AST overflows the
+    // parser stack once the repo grows past a threshold.
+    "lib/logo-image.ts",
   ]),
 ]);
 

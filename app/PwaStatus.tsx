@@ -7,7 +7,7 @@
 // Share → Add to Home Screen instructions on iOS Safari, which
 // never fires beforeinstallprompt.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Share, X } from 'lucide-react';
 import {
   INSTALL_DISMISSED_KEY,
@@ -15,6 +15,7 @@ import {
   isIosSafari,
   readDismissedAt,
 } from '@/lib/pwa-install';
+import { applyPwaUpdate } from '@/lib/pwa-update';
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -33,8 +34,14 @@ function detectStandalone(): boolean {
 export function PwaStatus() {
   const [isOnline, setIsOnline] = useState(() => typeof window !== 'undefined' ? window.navigator.onLine : true);
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
+  // Refs mirror the update flow for event handlers: the click
+  // handler must not run twice, and a controllerchange arriving
+  // after the tap must clear the banner and reload exactly once
+  // even if it beats the applyPwaUpdate listener.
+  const updatingRef = useRef(false);
+  const reloadedRef = useRef(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [serviceWorkerRegistration, setServiceWorkerRegistration] = useState<ServiceWorkerRegistration | null>(null);
   const [isStandalone, setIsStandalone] = useState(detectStandalone);
   const [dismissedAt, setDismissedAt] = useState<number | null>(() =>
     typeof window !== 'undefined' ? readDismissedAt(window.localStorage) : null
@@ -48,6 +55,15 @@ export function PwaStatus() {
   // updates dismissedAt, which is what re-renders the banner away.
   const [now] = useState(() => Date.now());
 
+  // Single reload path for the update flow: clears the banner,
+  // then reloads — at most once, however many signals arrive.
+  const reloadOnce = useCallback(() => {
+    if (reloadedRef.current) return;
+    reloadedRef.current = true;
+    setUpdateAvailable(false);
+    window.location.reload();
+  }, []);
+
   useEffect(() => {
     const updateOnlineStatus = () => setIsOnline(window.navigator.onLine);
     const handleBeforeInstallPrompt = (event: Event) => {
@@ -58,11 +74,25 @@ export function PwaStatus() {
       setInstallPrompt(null);
       setIsStandalone(true);
     };
+    // A new worker taking control after the user tapped Update
+    // means the update is applied: clear the banner and reload
+    // once onto the new version. Before any tap we deliberately
+    // do nothing — sw.js skipWaiting()s on install, so this also
+    // fires on its own, and yanking the page mid-task (or
+    // silently dropping the banner while the open page still runs
+    // old code) would be worse than leaving Update tappable.
+    const handleControllerChange = () => {
+      if (updatingRef.current) {
+        reloadOnce();
+      }
+    };
 
     if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener(
+        'controllerchange',
+        handleControllerChange
+      );
       navigator.serviceWorker.ready.then((registration) => {
-        setServiceWorkerRegistration(registration);
-
         const checkForUpdate = () => {
           if (registration.waiting) {
             setUpdateAvailable(true);
@@ -96,8 +126,14 @@ export function PwaStatus() {
       window.removeEventListener('offline', updateOnlineStatus);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt as EventListener);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener(
+          'controllerchange',
+          handleControllerChange
+        );
+      }
     };
-  }, []);
+  }, [reloadOnce]);
 
   const dismissInstall = () => {
     const now = Date.now();
@@ -125,13 +161,21 @@ export function PwaStatus() {
     }
   };
 
-  const handleUpdate = async () => {
-    if (!serviceWorkerRegistration?.waiting) {
+  const handleUpdate = () => {
+    if (updatingRef.current) {
       return;
     }
-
-    serviceWorkerRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
-    window.location.reload();
+    updatingRef.current = true;
+    setIsUpdating(true);
+    // Always reloads (see lib/pwa-update): a fresh registration
+    // lookup at tap time, SKIP_WAITING + controllerchange when a
+    // worker really is waiting, plain reload when it already
+    // activated — never the old silent no-op.
+    void applyPwaUpdate({
+      serviceWorker:
+        'serviceWorker' in navigator ? navigator.serviceWorker : null,
+      reload: reloadOnce,
+    });
   };
 
   if (isStandalone && isOnline && !updateAvailable) {
@@ -162,9 +206,11 @@ export function PwaStatus() {
           <button
             type="button"
             onClick={handleUpdate}
-            className="rounded-full bg-[#39FF14] px-3 py-2 text-sm font-semibold text-[#101210] transition hover:bg-[#2fda0d]"
+            disabled={isUpdating}
+            aria-live="polite"
+            className="rounded-full bg-[#39FF14] px-3 py-2 text-sm font-semibold text-[#101210] transition hover:bg-[#2fda0d] disabled:cursor-wait disabled:opacity-70"
           >
-            Update
+            {isUpdating ? 'Updating…' : 'Update'}
           </button>
         </div>
       ) : null}

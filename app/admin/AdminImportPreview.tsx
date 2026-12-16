@@ -107,7 +107,7 @@ export function AdminImportPreview({ onImported, visibleSkus = [] }: ImportPrevi
           {fileName ?? 'Choose a catalog file'}
         </span>
         <span className="mt-2 text-slate-400">CSV or JSON • preview before import</span>
-        <input type="file" accept=".csv,.json" className="sr-only" onChange={handleFile} />
+        <input type="file" accept=".csv,.json" aria-label="Choose catalog CSV or JSON file" className="sr-only" onChange={handleFile} />
       </label>
 
       {parseError && <p className="mt-4 text-sm text-red-400">{parseError}</p>}

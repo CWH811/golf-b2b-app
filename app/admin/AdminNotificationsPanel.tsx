@@ -12,9 +12,11 @@ const KIND_LABELS: Record<string, string> = {
   new_order_admin: 'New-order alert',
   order_confirmation: 'Customer confirmation',
   order_status: 'Status update',
+  signup_request_admin: 'Signup-request alert',
+  account_approved: 'Account-approved email',
 };
 
-// Step 3: undelivered order emails (queued/failed) so a broken or
+// Undelivered order + account emails (queued/failed) so a broken or
 // unconfigured email provider is visible instead of silent. Rows
 // clear from this panel once delivery succeeds (status = sent).
 export function AdminNotificationsPanel({
@@ -34,7 +36,7 @@ export function AdminNotificationsPanel({
           ) : null}
         </h2>
         <p className="mt-1 text-sm text-slate-400">
-          Order emails that have not been delivered. A &quot;provider_not_configured&quot;
+          Order and account emails that have not been delivered. A &quot;provider_not_configured&quot;
           error means RESEND_API_KEY / NOTIFY_FROM_EMAIL are not set yet.
         </p>
       </div>
@@ -45,7 +47,7 @@ export function AdminNotificationsPanel({
           <p className="text-sm text-red-400">{loadError}</p>
         ) : notifications.length === 0 ? (
           <p className="text-sm text-slate-400">
-            All order notifications have been delivered.
+            All notifications have been delivered.
           </p>
         ) : (
           <ul className="divide-y divide-white/10">
@@ -53,7 +55,10 @@ export function AdminNotificationsPanel({
               <li key={notification.id} className="py-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs text-slate-400">
-                    {notification.order_number ?? notification.order_id.slice(0, 8)}
+                    {notification.order_number ??
+                      (notification.order_id
+                        ? notification.order_id.slice(0, 8)
+                        : 'account')}
                   </span>
                   <span className="rounded-full border border-amber-500/20 bg-amber-500/10 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-amber-400">
                     {notification.status}

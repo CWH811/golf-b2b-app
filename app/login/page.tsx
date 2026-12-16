@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { validateSignupInput } from "@/lib/profile";
 import { loadAccountState, postSignInPath } from "@/lib/use-account";
+import { notifySignupRequest as notifySignupRequestAlert } from "@/lib/signup-alert";
 
 type Mode = "sign-in" | "sign-up" | "forgot";
 
@@ -25,6 +26,18 @@ const inputClassName =
   "border-white/10 bg-[#161719] text-white placeholder:text-slate-500 focus:border-[#39FF14]/40";
 const labelClassName =
   "text-xs font-semibold uppercase tracking-[0.2em] text-slate-400";
+
+
+// Fire the signup-request admin alert (server verifies the
+// profile is still pending, rate-limits, and dedupes — see
+// app/api/notifications/signup-request and lib/signup-alert).
+// Fire-and-forget: signup/approval never depends on email, and
+// the local throttle flag is only written after the server
+// reports the alert sent/deduped (and expires after 24h), so a
+// pre-Resend failure cannot permanently swallow the alert.
+function notifySignupRequest(userId: string | null | undefined) {
+  void notifySignupRequestAlert(userId).catch(() => {});
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -63,6 +76,21 @@ export default function LoginPage() {
       if (!session || cancelled) return;
       const state = await loadAccountState();
       if (!cancelled && state.userId) {
+        // Return from the email-confirmation link: the account
+        // was just created and is pending, so alert the admin.
+        // Bounded to fresh profiles so a long-pending account
+        // signing in again does not re-alert; server + local
+        // dedupe make repeats harmless regardless.
+        const createdAt = state.profile?.createdAt
+          ? Date.parse(state.profile.createdAt)
+          : NaN;
+        if (
+          state.gate.state === "pending" &&
+          Number.isFinite(createdAt) &&
+          Date.now() - createdAt < 7 * 24 * 60 * 60 * 1000
+        ) {
+          notifySignupRequest(state.userId);
+        }
         router.replace(postSignInPath(state));
       }
     })().catch(() => {});
@@ -136,7 +164,8 @@ export default function LoginPage() {
     }
     if (data.session) {
       // Email confirmation is off: signed in immediately, account
-      // pending approval.
+      // pending approval. Alert the admin (best-effort).
+      notifySignupRequest(data.user?.id);
       toast.success("Account created — awaiting approval.");
       router.push("/account");
     } else {
@@ -337,16 +366,18 @@ export default function LoginPage() {
           </Button>
 
           {mode === "sign-in" && (
-            <p
-              className="text-center text-sm cursor-pointer text-slate-400 hover:text-[#39FF14] transition"
+            <button
+              type="button"
+              className="block w-full text-center text-sm cursor-pointer text-slate-400 hover:text-[#39FF14] transition"
               onClick={() => switchMode("forgot")}
             >
               Forgot your password?
-            </p>
+            </button>
           )}
 
-          <p
-            className="text-center text-sm cursor-pointer text-slate-400 hover:text-[#39FF14] transition"
+          <button
+            type="button"
+            className="block w-full text-center text-sm cursor-pointer text-slate-400 hover:text-[#39FF14] transition"
             onClick={() =>
               switchMode(mode === "sign-in" ? "sign-up" : "sign-in")
             }
@@ -356,7 +387,7 @@ export default function LoginPage() {
               : mode === "forgot"
                 ? "Back to Sign In"
                 : "Need an account? Sign Up"}
-          </p>
+          </button>
 
           <p className="text-center text-xs text-slate-500">
             <Link href="/" className="hover:text-[#39FF14]">About GCore</Link>

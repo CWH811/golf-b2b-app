@@ -138,6 +138,7 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-2">
                       <select
+                        aria-label={`Status for order ${order.order_number ?? order.id.slice(0, 8)}`}
                         value={order.status}
                         onChange={(event: ChangeEvent<HTMLSelectElement>) => {
                           const nextStatus = event.target.value as OrderStatus;

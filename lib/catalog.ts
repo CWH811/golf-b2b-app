@@ -176,12 +176,31 @@ export const MAX_CATALOG_SEARCH_TERMS = 8;
  * client-side narrowing that would desync page math.
  */
 export function catalogSearchTerms(query: string): string[] {
-  return query
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const term of query
     .replace(/[%_,()\\*"]/g, ' ')
     .split(/\s+/)
-    .map((term) => term.trim())
-    .filter(Boolean)
-    .slice(0, MAX_CATALOG_SEARCH_TERMS);
+    .map((part) => part.trim())
+    .filter(Boolean)) {
+    // ilike is case-insensitive, so a repeated term (any case)
+    // would only send a redundant .or() filter.
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+    if (terms.length >= MAX_CATALOG_SEARCH_TERMS) break;
+  }
+  return terms;
+}
+
+/** One .or() filter per search term (AND semantics, see below). */
+export function catalogSearchOrFilters(query: string): string[] {
+  // One filter per term; PostgREST ANDs separate .or() calls, so
+  // a two-term search ("ball washer") requires BOTH terms to
+  // match somewhere (name/SKU/description/category/supplier) —
+  // never either/or. Callers must apply every filter returned.
+  return catalogSearchTerms(query).map(catalogSearchOrFilter);
 }
 
 /** PostgREST .or() filter matching one search term in any field. */

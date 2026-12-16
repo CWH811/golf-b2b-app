@@ -23,8 +23,10 @@ export type AdminOrderSummary = {
 
 export type AdminOrderNotification = {
   id: string;
-  order_id: string;
+  /** Null for account notifications (signup/approval emails). */
+  order_id: string | null;
   order_number?: string | null;
+  user_id?: string | null;
   kind: string;
   recipient: string;
   subject: string;

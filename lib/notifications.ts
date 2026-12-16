@@ -198,11 +198,33 @@ export function buildStatusNotification(
 
 // Minimal shape of the Supabase client this module needs, so tests can
 // pass a fake and routes can cast their session client.
+export interface NotificationRpcError {
+  message: string;
+  /** Postgres SQLSTATE / PostgREST code, when the client provides one. */
+  code?: string;
+}
+
 export interface NotificationRpcClient {
   rpc: (
     name: string,
     args: Record<string, unknown>
-  ) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
+  ) => PromiseLike<{ data: unknown; error: NotificationRpcError | null }>;
+}
+
+/**
+ * True only when the queue RPC does not exist yet (migration not
+ * applied): Postgres 42883 (undefined_function) or PostgREST
+ * PGRST202 (function not found in schema cache). That is the one
+ * queue failure where falling through to delivery is safe — no
+ * log row was written and no dedupe state exists to double-send
+ * against. Any other queue error (flood cap, auth, constraint,
+ * lost response, ...) means the log/dedupe state is unknown, so
+ * delivery is skipped and the result is failed instead.
+ */
+export function isUndefinedFunctionError(
+  error: NotificationRpcError | null | undefined
+): boolean {
+  return error?.code === '42883' || error?.code === 'PGRST202';
 }
 
 export interface NotificationSendResult {
@@ -221,8 +243,14 @@ export interface SendNotificationsOptions {
 const RESEND_API_URL = 'https://api.resend.com/emails';
 const PROVIDER_TIMEOUT_MS = 10 * 1000;
 
+interface DeliverableNotification {
+  recipient: string;
+  subject: string;
+  text: string;
+}
+
 async function deliverViaResend(
-  notification: OrderNotification,
+  notification: DeliverableNotification,
   env: Env,
   fetchFn: typeof fetch
 ): Promise<{ ok: boolean; error: string | null }> {
@@ -268,6 +296,7 @@ async function sendOne(
   // 1. Log first, so an undelivered notification is visible in admin
   //    even if delivery (or this process) dies right after.
   let notificationId: string | null = null;
+  let queueError: string | null = null;
   try {
     const { data, error } = await client.rpc('queue_order_notification', {
       p_order_id: orderId,
@@ -280,7 +309,11 @@ async function sendOne(
         orderId,
         kind: notification.kind,
         error: error.message,
+        code: error.code ?? null,
       });
+      if (!isUndefinedFunctionError(error)) {
+        queueError = `queue_failed: ${error.message}`;
+      }
     } else if (typeof data === 'string') {
       notificationId = data;
     }
@@ -290,6 +323,21 @@ async function sendOne(
       kind: notification.kind,
       error: error instanceof Error ? error.message : 'unknown error',
     });
+    queueError = `queue_failed: ${
+      error instanceof Error ? error.message : 'unknown error'
+    }`;
+  }
+
+  if (queueError) {
+    // Do not send: the notification was not logged and its
+    // dedupe state is unknown, so sending could double-send.
+    return {
+      kind: notification.kind,
+      recipient: notification.recipient,
+      status: 'failed',
+      error: queueError,
+      notificationId: null,
+    };
   }
 
   // 2. Attempt delivery (or record why it cannot be attempted).
@@ -362,6 +410,275 @@ export async function sendOrderNotifications(
   return Promise.all(
     notifications.map((notification) =>
       sendOne(client, orderId, notification, env, fetchFn)
+    )
+  );
+}
+
+// ── Account notifications (signup request + approval) ──────────
+// Same Resend pattern and never-blocks rule as order email, logged
+// to public.account_notifications via queue/mark RPCs (migration
+// 20261217000000_account_notifications.sql). order_notifications
+// cannot hold these rows: order_id is NOT NULL and its kind check
+// only allows the three order kinds.
+//
+// Graceful degradation, in order:
+//   * Migration not applied yet: the queue RPC errors with an
+//     undefined-function code (42883/PGRST202), we log it, and
+//     delivery is still attempted (Resend may already be
+//     configured). If Resend is also unconfigured the result is
+//     failed/provider_not_configured and logged — visible in
+//     server logs, and in the admin panel once the migration lands.
+//   * Any other queue RPC error: delivery is skipped and the
+//     result is failed/queue_failed — the log/dedupe state is
+//     unknown, so sending could double-send.
+//   * Queue RPC returns null: a duplicate was deduped server-side
+//     (signup alert once per account; approval email once per
+//     hour), so delivery is skipped and status is 'deduped'.
+
+export type AccountNotificationKind =
+  | 'signup_request_admin'
+  | 'account_approved';
+
+export interface AccountNotification {
+  kind: AccountNotificationKind;
+  recipient: string;
+  subject: string;
+  text: string;
+}
+
+export interface AccountNotificationContext {
+  userId: string;
+  email: string | null;
+  fullName: string | null;
+  companyName: string | null;
+  phone: string | null;
+}
+
+/**
+ * Collapse CR/LF and every other whitespace run in a
+ * user-supplied account field to a single space. These fields
+ * land in email subjects, greetings, and body lines, where raw
+ * newlines would allow header/body injection (a company name
+ * containing "\r\nBcc: ..." must never survive into a subject).
+ * Returns null for empty/whitespace-only input.
+ */
+export function cleanAccountField(
+  value: string | null | undefined
+): string | null {
+  if (!value) return null;
+  const cleaned = value.replace(/\s+/g, ' ').trim();
+  return cleaned || null;
+}
+
+function accountLines(context: AccountNotificationContext): string[] {
+  const lines: string[] = [];
+  const fullName = cleanAccountField(context.fullName);
+  const companyName = cleanAccountField(context.companyName);
+  const email = cleanAccountField(context.email);
+  const phone = cleanAccountField(context.phone);
+  if (fullName) lines.push(`Name: ${fullName}`);
+  if (companyName) lines.push(`Course/company: ${companyName}`);
+  if (email) lines.push(`Email: ${email}`);
+  if (phone) lines.push(`Phone: ${phone}`);
+  return lines;
+}
+
+/** Admin alert for a new pending signup. Recipient: orderNotifyEmail. */
+export function buildSignupRequestNotification(
+  context: AccountNotificationContext,
+  env: Env = process.env
+): AccountNotification {
+  const who =
+    cleanAccountField(context.companyName) ||
+    cleanAccountField(context.fullName) ||
+    cleanAccountField(context.email) ||
+    'a new account';
+  return {
+    kind: 'signup_request_admin',
+    recipient: orderNotifyEmail(env),
+    subject: `[GCore] New account awaiting approval — ${who}`,
+    text: [
+      'A new GCore account is awaiting approval.',
+      '',
+      ...accountLines(context),
+      '',
+      'Approve or disable it in the GCore admin panel (Customers).',
+      'Until approved, the account can browse the catalog but cannot scan or order.',
+    ].join('\n'),
+  };
+}
+
+/** Customer email when an admin approves the account. Null without email. */
+export function buildAccountApprovedNotification(
+  context: AccountNotificationContext
+): AccountNotification | null {
+  const email = cleanAccountField(context.email)?.replace(/ /g, '');
+  if (!email) return null;
+  const fullName = cleanAccountField(context.fullName);
+  const greeting = fullName ? `Hi ${fullName},` : 'Hi,';
+  return {
+    kind: 'account_approved',
+    recipient: email,
+    subject: 'Your GCore account is approved',
+    text: [
+      greeting,
+      '',
+      'Your GCore account has been approved. Scanning and ordering are now unlocked.',
+      '',
+      'Sign in at https://gcoregolf.com to browse the catalog, scan a part, or place an order.',
+      'Catalog prices are estimates; the final price is confirmed before fulfillment.',
+      '',
+      'Questions? Reply to this email.',
+    ].join('\n'),
+  };
+}
+
+export interface AccountNotificationSendResult {
+  kind: AccountNotificationKind;
+  recipient: string;
+  status: 'sent' | 'failed' | 'deduped';
+  error: string | null;
+  notificationId: string | null;
+}
+
+async function sendAccountOne(
+  client: NotificationRpcClient,
+  userId: string,
+  notification: AccountNotification,
+  env: Env,
+  fetchFn: typeof fetch
+): Promise<AccountNotificationSendResult> {
+  let notificationId: string | null = null;
+  let deduped = false;
+  let queueError: string | null = null;
+  try {
+    const { data, error } = await client.rpc('queue_account_notification', {
+      p_user_id: userId,
+      p_kind: notification.kind,
+      p_recipient: notification.recipient,
+      p_subject: notification.subject.slice(0, 300),
+    });
+    if (error) {
+      logger.error('Failed to log account notification', {
+        userId,
+        kind: notification.kind,
+        error: error.message,
+        code: error.code ?? null,
+      });
+      // Only an undefined-function error (migration not applied
+      // yet) falls through to delivery. Any other queue error
+      // leaves log/dedupe state unknown: fail without sending.
+      if (!isUndefinedFunctionError(error)) {
+        queueError = `queue_failed: ${error.message}`;
+      }
+    } else if (typeof data === 'string') {
+      notificationId = data;
+    } else if (data === null) {
+      deduped = true;
+    }
+  } catch (error) {
+    logger.error('Failed to log account notification', {
+      userId,
+      kind: notification.kind,
+      error: error instanceof Error ? error.message : 'unknown error',
+    });
+    queueError = `queue_failed: ${
+      error instanceof Error ? error.message : 'unknown error'
+    }`;
+  }
+
+  if (queueError) {
+    return {
+      kind: notification.kind,
+      recipient: notification.recipient,
+      status: 'failed',
+      error: queueError,
+      notificationId: null,
+    };
+  }
+
+  if (deduped) {
+    return {
+      kind: notification.kind,
+      recipient: notification.recipient,
+      status: 'deduped',
+      error: null,
+      notificationId: null,
+    };
+  }
+
+  let status: 'sent' | 'failed';
+  let error: string | null;
+  if (!isEmailProviderConfigured(env)) {
+    status = 'failed';
+    error = PROVIDER_NOT_CONFIGURED;
+  } else {
+    const delivery = await deliverViaResend(notification, env, fetchFn);
+    status = delivery.ok ? 'sent' : 'failed';
+    error = delivery.error;
+  }
+
+  if (notificationId) {
+    try {
+      const { error: markError } = await client.rpc(
+        'mark_account_notification',
+        {
+          p_notification_id: notificationId,
+          p_status: status,
+          p_error: error,
+        }
+      );
+      if (markError) {
+        logger.error('Failed to update account notification status', {
+          userId,
+          kind: notification.kind,
+          error: markError.message,
+        });
+      }
+    } catch (markError) {
+      logger.error('Failed to update account notification status', {
+        userId,
+        kind: notification.kind,
+        error:
+          markError instanceof Error ? markError.message : 'unknown error',
+      });
+    }
+  }
+
+  if (status === 'failed') {
+    logger.error('Account notification not delivered', {
+      userId,
+      kind: notification.kind,
+      recipient: notification.recipient,
+      error,
+    });
+  }
+
+  return {
+    kind: notification.kind,
+    recipient: notification.recipient,
+    status,
+    error,
+    notificationId,
+  };
+}
+
+/**
+ * Log + attempt delivery for account notifications. Never throws:
+ * signup and admin approval have already succeeded by the time
+ * this runs, and email must not turn either into a failure.
+ */
+export async function sendAccountNotifications(
+  client: NotificationRpcClient,
+  userId: string,
+  notifications: AccountNotification[],
+  options: SendNotificationsOptions = {}
+): Promise<AccountNotificationSendResult[]> {
+  const env = options.env ?? process.env;
+  const fetchFn = options.fetchFn ?? fetch;
+  return Promise.all(
+    notifications.map((notification) =>
+      sendAccountOne(client, userId, notification, env, fetchFn)
     )
   );
 }

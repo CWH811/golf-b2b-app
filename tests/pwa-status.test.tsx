@@ -134,4 +134,30 @@ describe('PwaStatus update banner', () => {
     expect(reload).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('GCore update available')).toBeNull();
   });
+
+  it('offline tap does not reload and explains why', async () => {
+    Object.defineProperty(window.navigator, 'onLine', {
+      value: false,
+      configurable: true,
+    });
+    try {
+      render(<PwaStatus />);
+      const button = await screen.findByRole('button', { name: 'Update' });
+      fireEvent.click(button);
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(getRegistration).not.toHaveBeenCalled();
+      expect(screen.getByText(/You're offline/)).toBeTruthy();
+      // Banner stays tappable for when connectivity returns.
+      expect(
+        (screen.getByRole('button', { name: 'Update' }) as HTMLButtonElement)
+          .disabled
+      ).toBe(false);
+    } finally {
+      Object.defineProperty(window.navigator, 'onLine', {
+        value: true,
+        configurable: true,
+      });
+    }
+  });
 });

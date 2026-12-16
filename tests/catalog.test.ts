@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   catalogCategories,
+  catalogSearchOrFilters,
+  catalogSearchTerms,
   catalogRowsFromJson,
   customerPrice,
   filterCatalogProducts,
@@ -214,5 +216,63 @@ describe('server-side order pricing', () => {
     );
     expect(items).toEqual([{ sku: '203-01', quantity: 2, price_at_purchase: 399 }]);
     expect(unavailableSkus).toEqual(['HIDDEN', '203-01']);
+  });
+});
+
+describe('two-term catalog search (AND semantics)', () => {
+  const products: CatalogProduct[] = [
+    {
+      sku: '203-01',
+      name: 'Deluxe Ball Washer',
+      supplier: 'Par Aide',
+      category: 'Ball Washers',
+      sell_price: 349,
+      is_visible: true,
+      status: 'active',
+    },
+    {
+      sku: 'SG-100',
+      name: 'Regulation Flagstick',
+      supplier: 'Standard Golf',
+      category: 'Flags',
+      description: 'Ball marker included',
+      sell_price: 59,
+      is_visible: true,
+      status: 'active',
+    },
+  ];
+
+  it('requires both terms to match (client-side mirror)', () => {
+    // "ball" alone matches both; adding "washer" narrows to one.
+    expect(filterCatalogProducts(products, { query: 'ball' })).toHaveLength(2);
+    expect(
+      filterCatalogProducts(products, { query: 'ball washer' })
+    ).toHaveLength(1);
+    // Terms may match in different fields.
+    expect(
+      filterCatalogProducts(products, { query: 'par washer' })
+    ).toHaveLength(1);
+    // One unmatched term excludes everything (AND, never OR).
+    expect(
+      filterCatalogProducts(products, { query: 'ball nonexistent' })
+    ).toHaveLength(0);
+  });
+
+  it('builds one .or() filter per term for PostgREST ANDing', () => {
+    const filters = catalogSearchOrFilters('ball washer');
+    expect(filters).toHaveLength(2);
+    expect(filters[0]).toContain('name.ilike.%ball%');
+    expect(filters[0]).toContain('sku.ilike.%ball%');
+    expect(filters[1]).toContain('name.ilike.%washer%');
+    expect(filters[1]).not.toContain('ball');
+    expect(catalogSearchOrFilters('')).toEqual([]);
+  });
+
+  it('dedupes repeated terms case-insensitively', () => {
+    expect(catalogSearchTerms('Ball ball BALL washer')).toEqual([
+      'Ball',
+      'washer',
+    ]);
+    expect(catalogSearchOrFilters('cup cup')).toHaveLength(1);
   });
 });

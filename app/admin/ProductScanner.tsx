@@ -685,6 +685,7 @@ export function ProductScanner() {
               <button
                 type="button"
                 onClick={captureAndScan}
+                aria-label="Capture photo and scan"
                 className="flex h-16 w-16 items-center justify-center rounded-full border-4 border-white/80 bg-white/10 backdrop-blur transition hover:bg-white/20"
               >
                 <div className="h-12 w-12 rounded-full bg-white" />
@@ -696,6 +697,7 @@ export function ProductScanner() {
           <button
             type="button"
             onClick={reset}
+            aria-label="Close camera"
             className="absolute right-3 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white/70 transition hover:bg-black/70 hover:text-white"
           >
             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

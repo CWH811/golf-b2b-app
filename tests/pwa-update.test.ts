@@ -190,3 +190,37 @@ describe('applyPwaUpdate', () => {
     expect(reload2).toHaveBeenCalledTimes(1);
   });
 });
+
+import {
+  armReloadWatchdog,
+  shouldApplyPwaUpdate,
+  PWA_RELOAD_WATCHDOG_MS,
+} from '@/lib/pwa-update';
+
+describe('offline guard + reload watchdog', () => {
+  it('never applies an update while offline', () => {
+    expect(shouldApplyPwaUpdate(false)).toBe(false);
+    expect(shouldApplyPwaUpdate(true)).toBe(true);
+  });
+
+  it('fires onStalled after ~5s if the page never unloaded', () => {
+    vi.useFakeTimers();
+    const onStalled = vi.fn();
+    armReloadWatchdog({ onStalled });
+    vi.advanceTimersByTime(PWA_RELOAD_WATCHDOG_MS - 1);
+    expect(onStalled).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onStalled).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('cancel prevents the stalled callback', () => {
+    vi.useFakeTimers();
+    const onStalled = vi.fn();
+    const cancel = armReloadWatchdog({ onStalled, delayMs: 1000 });
+    cancel();
+    vi.advanceTimersByTime(5000);
+    expect(onStalled).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});

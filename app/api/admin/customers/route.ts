@@ -5,6 +5,11 @@ import { logger } from '@/lib/logger';
 import { parseProfile } from '@/lib/profile';
 import { fetchAllPages } from '@/lib/pagination';
 import {
+  buildAccountApprovedNotification,
+  sendAccountNotifications,
+  type NotificationRpcClient,
+} from '@/lib/notifications';
+import {
   emptyOrderRollup,
   summarizeOrdersByCustomer,
   summarizeOrdersByOrganization,
@@ -162,6 +167,25 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+      // Read the prior state first so the account-approved email
+      // fires only on a real transition into 'approved' (not on
+      // re-approve/double-click). Best-effort: a failed read
+      // means no email, never a blocked approval.
+      let priorProfile: ReturnType<typeof parseProfile> = null;
+      if (action.status === 'approved') {
+        try {
+          const { data: priorRow } = await supabase
+            .from('profiles')
+            .select(
+              'user_id, email, full_name, phone, company_name, organization_id, approval_status, created_at, updated_at'
+            )
+            .eq('user_id', action.userId)
+            .maybeSingle();
+          priorProfile = parseProfile(priorRow);
+        } catch {
+          priorProfile = null;
+        }
+      }
       const { data, error } = await supabase
         .from('profiles')
         .update({ approval_status: action.status })
@@ -186,7 +210,73 @@ export async function POST(request: Request) {
         action.userId,
         { approval_status: action.status }
       );
-      return NextResponse.json({ success: true, customer: data });
+      // Account-approved customer email: logged + attempted via
+      // Resend when configured, logged undelivered otherwise.
+      // sendAccountNotifications never throws, so approval stands
+      // regardless of email state.
+      //
+      // Fires on a real transition into 'approved', and also on
+      // an explicit re-approve when the previous approval email
+      // never landed — latest logged attempt failed with
+      // provider_not_configured (approved before Resend was set
+      // up), no attempt was ever logged, or the log table is
+      // not there yet (migration pending). A sent/queued/recent
+      // attempt is left to the queue RPC's dedupe. Without this,
+      // a pre-Resend approval email would be permanently lost:
+      // the account is already approved, so no later transition
+      // would ever re-trigger it.
+      let notificationStatus: string | null = null;
+      let shouldEmailApproval =
+        action.status === 'approved' &&
+        priorProfile !== null &&
+        priorProfile.approvalStatus !== 'approved';
+      if (
+        action.status === 'approved' &&
+        priorProfile?.approvalStatus === 'approved'
+      ) {
+        try {
+          const { data: lastAttempt, error: lastAttemptError } =
+            await supabase
+              .from('account_notifications')
+              .select('status, error')
+              .eq('user_id', action.userId)
+              .eq('kind', 'account_approved')
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+          shouldEmailApproval =
+            Boolean(lastAttemptError) ||
+            !lastAttempt ||
+            (lastAttempt.status === 'failed' &&
+              lastAttempt.error === 'provider_not_configured');
+        } catch {
+          // Log unreadable (e.g. migration pending): an explicit
+          // re-approve is the admin asking for the email, so try.
+          shouldEmailApproval = true;
+        }
+      }
+      if (shouldEmailApproval && priorProfile) {
+        const approvedEmail = buildAccountApprovedNotification({
+          userId: action.userId,
+          email: priorProfile.email,
+          fullName: priorProfile.fullName,
+          companyName: priorProfile.companyName,
+          phone: priorProfile.phone,
+        });
+        if (approvedEmail) {
+          const [result] = await sendAccountNotifications(
+            supabase as unknown as NotificationRpcClient,
+            action.userId,
+            [approvedEmail]
+          );
+          notificationStatus = result?.status ?? null;
+        }
+      }
+      return NextResponse.json({
+        success: true,
+        customer: data,
+        notificationStatus,
+      });
     }
 
     if (action.action === 'assign_org') {

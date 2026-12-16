@@ -206,7 +206,8 @@ export function AdminDashboardClient() {
         {/* Search bar */}
         <div className="relative w-full max-w-xs">
           <input
-            type="text"
+            type="search"
+            aria-label="Search admin data"
             placeholder={`Search ${activeTab === 'orders' ? 'orders…' : activeTab === 'customers' ? 'customers…' : activeTab === 'fleet' ? 'fleet…' : activeTab === 'activity' ? 'activity…' : 'catalog…'}`}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}

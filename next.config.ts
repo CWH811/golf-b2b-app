@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { SECURITY_HEADERS } from "./lib/security-headers";
 
 // PWA/offline support is implemented via a hand-written service worker
 // (public/sw.js, registered manually in app/layout.tsx) rather than
@@ -8,6 +9,16 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   turbopack: {},
+  // Security headers on every route (see lib/security-headers
+  // for the policy and the CSP report-only rationale).
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: SECURITY_HEADERS,
+      },
+    ];
+  },
 };
 
 export default nextConfig;

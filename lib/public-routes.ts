@@ -24,6 +24,10 @@ export const PUBLIC_PATHS = [
 
 export function isPublicPath(pathname: string): boolean {
   if (pathname === '/') return true;
+  // Exact-only: the public liveness probe. Children do not
+  // inherit (there are none, and /api/health/<anything> must
+  // not become a public prefix).
+  if (pathname === '/api/health') return true;
   return PUBLIC_PATHS.some(
     (path) =>
       path !== '/' &&

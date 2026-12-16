@@ -275,6 +275,7 @@ export default function ScannerPage() {
       {/* Hidden file input */}
       <input
         type="file"
+        aria-label="Take or upload a photo of a part"
         ref={fileInputRef}
         accept="image/*"
         capture="environment"

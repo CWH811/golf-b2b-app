@@ -31,7 +31,7 @@ const CONTEXT: OrderNotificationContext = {
 };
 
 function fakeClient(
-  overrides: Partial<Record<string, { data: unknown; error: { message: string } | null }>> = {}
+  overrides: Partial<Record<string, { data: unknown; error: { message: string; code?: string } | null }>> = {}
 ) {
   const rpc = vi.fn(
     async (...call: [string, Record<string, unknown>]) =>
@@ -257,9 +257,68 @@ describe('sendOrderNotifications degradation', () => {
       }
     );
 
+    // A thrown queue RPC is not an undefined-function error:
+    // delivery is skipped rather than risking a double-send.
+    expect(fetchFn).not.toHaveBeenCalled();
     expect(results).toHaveLength(2);
     expect(results[0].status).toBe('failed');
-    expect(results[0].error).toContain('provider_request_failed');
+    expect(results[0].error).toContain('queue_failed');
+    expect(results[0].notificationId).toBeNull();
+  });
+
+  it('does not send on a non-undefined-function queue RPC error', async () => {
+    const { client } = fakeClient({
+      queue_order_notification: {
+        data: null,
+        error: { message: 'permission denied', code: '42501' },
+      },
+    });
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => '',
+    }));
+
+    const results = await sendOrderNotifications(
+      client,
+      CONTEXT.orderId,
+      buildNewOrderNotifications(CONTEXT, {}),
+      {
+        env: { RESEND_API_KEY: 'test-key', NOTIFY_FROM_EMAIL: 'orders@gcoregolf.com' },
+        fetchFn: fetchFn as unknown as typeof fetch,
+      }
+    );
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(results.every((r) => r.status === 'failed')).toBe(true);
+    expect(results[0].error).toContain('queue_failed');
+  });
+
+  it('falls through to delivery when the queue RPC is missing (PGRST202)', async () => {
+    const { client } = fakeClient({
+      queue_order_notification: {
+        data: null,
+        error: { message: 'function not found', code: 'PGRST202' },
+      },
+    });
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => '',
+    }));
+
+    const results = await sendOrderNotifications(
+      client,
+      CONTEXT.orderId,
+      buildNewOrderNotifications(CONTEXT, {}),
+      {
+        env: { RESEND_API_KEY: 'test-key', NOTIFY_FROM_EMAIL: 'orders@gcoregolf.com' },
+        fetchFn: fetchFn as unknown as typeof fetch,
+      }
+    );
+
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(results.every((r) => r.status === 'sent')).toBe(true);
     expect(results[0].notificationId).toBeNull();
   });
 });

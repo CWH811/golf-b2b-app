@@ -3,6 +3,12 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { isPublicPath } from '@/lib/public-routes'
 
 export async function proxy(request: NextRequest) {
+  // Liveness probe: answer without touching Supabase auth, so
+  // /api/health stays up (and cheap) even if auth config breaks.
+  if (request.nextUrl.pathname === '/api/health') {
+    return NextResponse.next({ request });
+  }
+
   // Create an unmodified response
   let supabaseResponse = NextResponse.next({
     request,

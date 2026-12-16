@@ -117,3 +117,55 @@ export function applyPwaUpdate(deps: PwaUpdateDeps): Promise<void> {
       .catch(() => finish());
   });
 }
+
+/** How long to wait for a reload to actually unload the page. */
+export const PWA_RELOAD_WATCHDOG_MS = 5000;
+
+export const PWA_OFFLINE_UPDATE_MESSAGE =
+  "You're offline — reconnect, then tap Update. Reloading now could strand you on a blank page.";
+
+export const PWA_UPDATE_STALLED_MESSAGE =
+  'The update did not finish reloading. Tap Retry, or close and reopen GCore.';
+
+/**
+ * Offline guard: never reload for an update while offline. The
+ * service worker may serve the shell from cache, but a fresh
+ * navigation can also strand an iOS PWA on a blank page with no
+ * way back until connectivity returns. The banner stays up and
+ * Update works once back online.
+ */
+export function shouldApplyPwaUpdate(isOnline: boolean): boolean {
+  return isOnline;
+}
+
+export interface ReloadWatchdogDeps {
+  /** Called if the page is still alive after delayMs. */
+  onStalled: () => void;
+  delayMs?: number;
+  setTimeoutFn?: (callback: () => void, ms: number) => unknown;
+  clearTimeoutFn?: (handle: unknown) => void;
+}
+
+/**
+ * iOS reload watchdog: window.location.reload() occasionally
+ * no-ops in a home-screen PWA, leaving the user staring at
+ * "Updating…" forever. Arm this when the reload is issued; if
+ * the page has not unloaded within delayMs, onStalled lets the
+ * UI offer a retry instead. Returns a cancel function (call on
+ * unmount). In a successful reload the timer simply dies with
+ * the page.
+ */
+export function armReloadWatchdog(deps: ReloadWatchdogDeps): () => void {
+  const setTimeoutFn =
+    deps.setTimeoutFn ??
+    ((callback: () => void, ms: number) => setTimeout(callback, ms));
+  const clearTimeoutFn =
+    deps.clearTimeoutFn ??
+    ((handle: unknown) =>
+      clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const handle = setTimeoutFn(
+    deps.onStalled,
+    deps.delayMs ?? PWA_RELOAD_WATCHDOG_MS
+  );
+  return () => clearTimeoutFn(handle);
+}

@@ -16,11 +16,21 @@ vi.mock('next/headers', () => ({
 
 const mockGetUser = vi.fn();
 const mockFrom = vi.fn();
+const mockRpc = vi.fn(
+  async (name: string, args?: Record<string, unknown>) => {
+    void args;
+    return {
+      data: name === 'queue_account_notification' ? 'acct-1' : null,
+      error: null,
+    };
+  }
+);
 
 vi.mock('@supabase/ssr', () => ({
   createServerClient: vi.fn(() => ({
     auth: { getUser: mockGetUser },
     from: mockFrom,
+    rpc: mockRpc,
   })),
 }));
 
@@ -248,6 +258,139 @@ describe('POST /api/admin/customers (Step 4)', () => {
     expect(calls.organizations.join(' ')).toContain('"name":"Pine Valley"');
     expect(calls.profiles.join(' ')).toContain(ORG_ID);
     expect(calls.admin_audit_log.join(' ')).toContain('organization_create');
+  });
+
+
+  it('emails the customer only on a real transition into approved', async () => {
+    // First profiles call = prior-state read (pending, with
+    // email); second = the update. Audit log writes succeed.
+    let profileCalls = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        profileCalls += 1;
+        return chain(
+          profileCalls === 1
+            ? {
+                data: {
+                  user_id: CUSTOMER_ID,
+                  email: 'jane@example.com',
+                  full_name: 'Jane Smith',
+                  phone: null,
+                  company_name: 'Pine Valley',
+                  organization_id: null,
+                  approval_status: 'pending',
+                  created_at: null,
+                  updated_at: null,
+                },
+                error: null,
+              }
+            : {
+                data: { user_id: CUSTOMER_ID, approval_status: 'approved' },
+                error: null,
+              },
+          []
+        );
+      }
+      return chain({ data: null, error: null }, []);
+    });
+
+    const response = await POST(
+      postRequest({ action: 'approve', userId: CUSTOMER_ID })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.success).toBe(true);
+    // Resend unconfigured in tests: logged undelivered, approval stands.
+    expect(body.notificationStatus).toBe('failed');
+    const queueCalls = mockRpc.mock.calls.filter(
+      ([name]) => name === 'queue_account_notification'
+    );
+    expect(queueCalls).toHaveLength(1);
+    expect(queueCalls[0][1]).toMatchObject({
+      p_user_id: CUSTOMER_ID,
+      p_kind: 'account_approved',
+      p_recipient: 'jane@example.com',
+    });
+  });
+
+  it('does not re-email when the approval email already sent', async () => {
+    mockTables({
+      profiles: {
+        data: {
+          user_id: CUSTOMER_ID,
+          email: 'jane@example.com',
+          full_name: 'Jane Smith',
+          phone: null,
+          company_name: 'Pine Valley',
+          organization_id: null,
+          approval_status: 'approved',
+          created_at: null,
+          updated_at: null,
+        },
+        error: null,
+      },
+      account_notifications: {
+        data: { status: 'sent', error: null },
+        error: null,
+      },
+      admin_audit_log: { data: null, error: null },
+    });
+
+    const response = await POST(
+      postRequest({ action: 'approve', userId: CUSTOMER_ID })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.notificationStatus).toBeNull();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('re-sends on re-approve when the approval email failed provider_not_configured', async () => {
+    // Approved before Resend was configured: the email is logged
+    // failed/provider_not_configured and no later transition
+    // would re-trigger it. An explicit re-approve must retry.
+    mockTables({
+      profiles: {
+        data: {
+          user_id: CUSTOMER_ID,
+          email: 'jane@example.com',
+          full_name: 'Jane Smith',
+          phone: null,
+          company_name: 'Pine Valley',
+          organization_id: null,
+          approval_status: 'approved',
+          created_at: null,
+          updated_at: null,
+        },
+        error: null,
+      },
+      account_notifications: {
+        data: { status: 'failed', error: 'provider_not_configured' },
+        error: null,
+      },
+      admin_audit_log: { data: null, error: null },
+    });
+
+    const response = await POST(
+      postRequest({ action: 'approve', userId: CUSTOMER_ID })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    // Resend unconfigured in tests: attempted again, logged
+    // undelivered, approval stands.
+    expect(body.notificationStatus).toBe('failed');
+    const queueCalls = mockRpc.mock.calls.filter(
+      ([name]) => name === 'queue_account_notification'
+    );
+    expect(queueCalls).toHaveLength(1);
+    expect(queueCalls[0][1]).toMatchObject({
+      p_user_id: CUSTOMER_ID,
+      p_kind: 'account_approved',
+      p_recipient: 'jane@example.com',
+    });
   });
 
   it('surfaces a clear 404 when the profile update matches nothing', async () => {

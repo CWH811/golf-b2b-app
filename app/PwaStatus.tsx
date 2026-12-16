@@ -15,7 +15,13 @@ import {
   isIosSafari,
   readDismissedAt,
 } from '@/lib/pwa-install';
-import { applyPwaUpdate } from '@/lib/pwa-update';
+import {
+  applyPwaUpdate,
+  armReloadWatchdog,
+  shouldApplyPwaUpdate,
+  PWA_OFFLINE_UPDATE_MESSAGE,
+  PWA_UPDATE_STALLED_MESSAGE,
+} from '@/lib/pwa-update';
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -35,6 +41,9 @@ export function PwaStatus() {
   const [isOnline, setIsOnline] = useState(() => typeof window !== 'undefined' ? window.navigator.onLine : true);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
+  const [updateStalled, setUpdateStalled] = useState(false);
+  const watchdogCancelRef = useRef<(() => void) | null>(null);
   // Refs mirror the update flow for event handlers: the click
   // handler must not run twice, and a controllerchange arriving
   // after the tap must clear the banner and reload exactly once
@@ -61,6 +70,20 @@ export function PwaStatus() {
     if (reloadedRef.current) return;
     reloadedRef.current = true;
     setUpdateAvailable(false);
+    // iOS watchdog: if reload() no-ops and this page is still
+    // alive in ~5s, resurface the banner with a Retry instead
+    // of stranding the user on "Updating…".
+    watchdogCancelRef.current?.();
+    watchdogCancelRef.current = armReloadWatchdog({
+      onStalled: () => {
+        reloadedRef.current = false;
+        updatingRef.current = false;
+        setIsUpdating(false);
+        setUpdateStalled(true);
+        setUpdateMessage(PWA_UPDATE_STALLED_MESSAGE);
+        setUpdateAvailable(true);
+      },
+    });
     window.location.reload();
   }, []);
 
@@ -122,6 +145,7 @@ export function PwaStatus() {
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
+      watchdogCancelRef.current?.();
       window.removeEventListener('online', updateOnlineStatus);
       window.removeEventListener('offline', updateOnlineStatus);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt as EventListener);
@@ -165,6 +189,15 @@ export function PwaStatus() {
     if (updatingRef.current) {
       return;
     }
+    // Offline guard: reloading offline can strand the PWA on a
+    // blank page. Keep the banner, explain, and let Update work
+    // once connectivity returns.
+    if (!shouldApplyPwaUpdate(window.navigator.onLine)) {
+      setUpdateMessage(PWA_OFFLINE_UPDATE_MESSAGE);
+      return;
+    }
+    setUpdateMessage(null);
+    setUpdateStalled(false);
     updatingRef.current = true;
     setIsUpdating(true);
     // Always reloads (see lib/pwa-update): a fresh registration
@@ -198,10 +231,12 @@ export function PwaStatus() {
         </div>
       ) : null}
       {updateAvailable ? (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#39FF14]/30 bg-[#161719]/95 px-4 py-3 text-sm text-slate-200 shadow-[0_12px_35px_rgba(0,0,0,0.35)] backdrop-blur">
+        <div role="status" className="flex items-center justify-between gap-3 rounded-2xl border border-[#39FF14]/30 bg-[#161719]/95 px-4 py-3 text-sm text-slate-200 shadow-[0_12px_35px_rgba(0,0,0,0.35)] backdrop-blur">
           <div>
             <div className="font-semibold text-white">GCore update available</div>
-            <div className="text-xs text-slate-400">Refresh to apply the latest version.</div>
+            <div className="text-xs text-slate-400">
+              {updateMessage ?? 'Refresh to apply the latest version.'}
+            </div>
           </div>
           <button
             type="button"
@@ -210,7 +245,7 @@ export function PwaStatus() {
             aria-live="polite"
             className="rounded-full bg-[#39FF14] px-3 py-2 text-sm font-semibold text-[#101210] transition hover:bg-[#2fda0d] disabled:cursor-wait disabled:opacity-70"
           >
-            {isUpdating ? 'Updating…' : 'Update'}
+            {isUpdating ? 'Updating…' : updateStalled ? 'Retry' : 'Update'}
           </button>
         </div>
       ) : null}

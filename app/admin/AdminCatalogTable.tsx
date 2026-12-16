@@ -212,6 +212,7 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                       <td className="px-5 py-3">
                         <input
                           type="text"
+                          aria-label={`Name for ${item.sku}`}
                           value={editForm.name}
                           onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
                           className="w-full rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
@@ -224,6 +225,7 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                           step="0.01"
                           min="0"
                           placeholder="—"
+                          aria-label={`List price for ${item.sku}`}
                           value={editForm.list_price}
                           onChange={(e) => setEditForm((f) => ({ ...f, list_price: e.target.value }))}
                           className="w-24 rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
@@ -235,6 +237,7 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                           step="0.01"
                           min="0"
                           placeholder="Not set"
+                          aria-label={`Estimated sell price for ${item.sku}`}
                           value={editForm.sell_price}
                           onChange={(e) => setEditForm((f) => ({ ...f, sell_price: e.target.value }))}
                           className="w-24 rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"
@@ -253,6 +256,7 @@ export function AdminCatalogTable({ catalog, loading, onRefresh, searchQuery }: 
                         <input
                           type="number"
                           min="0"
+                          aria-label={`Quantity on hand for ${item.sku}`}
                           value={editForm.quantity_on_hand}
                           onChange={(e) => setEditForm((f) => ({ ...f, quantity_on_hand: parseInt(e.target.value) || 0 }))}
                           className="w-20 rounded-lg border border-white/10 bg-[#161719] px-2 py-1 text-sm text-white"

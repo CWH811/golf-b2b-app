@@ -27,8 +27,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import {
   CATALOG_NOT_ARCHIVED_OR_FILTER,
   catalogFilterOptionsFromFallback,
-  catalogSearchOrFilter,
-  catalogSearchTerms,
+  catalogSearchOrFilters,
   customerPrice,
   isCustomerVisible,
   parseCatalogFilterOptions,
@@ -64,6 +63,7 @@ export default function CatalogPage() {
   const [supplier, setSupplier] = useState<string | null>(null);
   const [addedSku, setAddedSku] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [retryCount, setRetryCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
 
   // Filter chips come from the catalog_filter_options RPC (distinct
@@ -149,8 +149,8 @@ export default function CatalogPage() {
       // One .or() per term: PostgREST ANDs them, so every term must
       // match somewhere — the same semantics filterCatalogProducts
       // used client-side, now correct under pagination.
-      for (const term of catalogSearchTerms(query)) {
-        request = request.or(catalogSearchOrFilter(term));
+      for (const filter of catalogSearchOrFilters(query)) {
+        request = request.or(filter);
       }
       const { data, count, error: queryError } = await request
         .order("name", { ascending: true })
@@ -182,7 +182,7 @@ export default function CatalogPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, category, supplier, page]);
+  }, [query, category, supplier, page, retryCount]);
 
   const totalPages = catalogTotalPages(totalCount, CATALOG_PAGE_SIZE);
   const rangeStart = totalCount === 0 ? 0 : (page - 1) * CATALOG_PAGE_SIZE + 1;
@@ -289,9 +289,17 @@ export default function CatalogPage() {
         )}
         <div className="mt-6 space-y-3">
           {loading ? (
-            <p className="text-sm text-slate-400">Loading catalog…</p>
+            <p role="status" className="text-sm text-slate-400">Loading catalog…</p>
           ) : error ? (
-            <p className="text-sm text-red-400">{error}</p>
+            <div role="alert" className="rounded-2xl border border-red-500/30 bg-[#000000]/80 p-6 text-center">
+              <p className="text-sm text-red-400">{error}</p>
+              <Button
+                onClick={() => setRetryCount((count) => count + 1)}
+                className="mt-4 h-10 bg-white/10 px-4 font-bold uppercase text-slate-200 hover:bg-white/20"
+              >
+                Retry
+              </Button>
+            </div>
           ) : products.length === 0 ? (
             <Card className="border border-white/10 bg-[#000000]/80 backdrop-blur-xl">
               <CardContent className="p-6 text-center">
@@ -300,12 +308,27 @@ export default function CatalogPage() {
                     ? "No products are available to order yet. Check back soon, or scan a part to identify it."
                     : "No products match your search. Try a different part number or category."}
                 </p>
-                <Button
-                  onClick={() => router.push("/")}
-                  className="mt-4 h-10 bg-[#007BFF] font-bold uppercase text-white hover:bg-[#0062cc]"
-                >
-                  Scan a part instead
-                </Button>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  {hasFilters && (
+                    <Button
+                      onClick={() => {
+                        setQuery("");
+                        setCategory(null);
+                        setSupplier(null);
+                        setPage(1);
+                      }}
+                      className="h-10 bg-white/10 px-4 font-bold uppercase text-slate-200 hover:bg-white/20"
+                    >
+                      Clear search &amp; filters
+                    </Button>
+                  )}
+                  <Button
+                    onClick={() => router.push("/")}
+                    className="h-10 bg-[#007BFF] font-bold uppercase text-white hover:bg-[#0062cc]"
+                  >
+                    Scan a part instead
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           ) : (

@@ -123,3 +123,5 @@ subdomain and does not conflict.
 | Order status | Admin changes order status | Customer |
 | Signup-request alert | New account created (pending) | Admin inbox |
 | Account approved | Admin approves a pending/disabled account | Customer |
+
+<!-- Resend connected 2026-12-17 -->

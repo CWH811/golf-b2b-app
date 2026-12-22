@@ -537,7 +537,6 @@ begin
     else
       v_names[i] := v_product.name;
       v_prices[i] := v_product.sell_price;
-      end if;
     end if;
   end loop;
 

@@ -15,7 +15,9 @@ import {
   isMissingFulfillmentSchemaError,
   isOrderStatus,
   parseFulfillment,
+  shouldEmailStatusUpdate,
   validateFulfillmentUpdate,
+  validateLegacyFulfillmentUpdate,
   type OrderStatus,
 } from '@/lib/fulfillment';
 import { fetchOrderContact, type OrderContactClient } from '@/lib/order-contact';
@@ -43,10 +45,6 @@ type OrderRow = {
 const BASE_SELECT =
   'id, order_number, status, user_id, user_email, total, po_number, delivery_address, notes, org_id, order_items(sku, quantity, price_at_purchase, products(name))';
 const FULL_SELECT = `${BASE_SELECT.split(', order_items')[0]}, ${FULFILLMENT_COLUMNS}, order_items(sku, quantity, price_at_purchase, products(name))`;
-
-// Legacy statuses the pre-fulfillment schema accepts; used only as a
-// fallback when the fulfillment migration has not been applied yet.
-const LEGACY_STATUSES: OrderStatus[] = ['pending', 'fulfilled', 'shipped', 'cancelled'];
 
 export async function PATCH(
   request: Request,
@@ -94,15 +92,21 @@ export async function PATCH(
     const existingFulfillment =
       'final_total' in previous ? parseFulfillment(previous) : EMPTY_FULFILLMENT;
 
-    const validation = validateFulfillmentUpdate(
-      body,
-      previousStatus,
-      existingFulfillment
-    );
+    // Pre-migration there are no fulfillment columns to require or
+    // store fields in, so validate as a legacy status-only update:
+    // pending -> fulfilled/shipped/cancelled stays reachable with
+    // blank fields, while post-migration statuses or non-empty
+    // fields answer 503 instead of silently dropping values.
+    const validation = schemaReady
+      ? validateFulfillmentUpdate(body, previousStatus, existingFulfillment)
+      : validateLegacyFulfillmentUpdate(body, previousStatus);
     if (!validation.ok) {
-      return NextResponse.json({ error: validation.error }, { status: 400 });
+      return NextResponse.json(
+        { error: validation.error },
+        { status: validation.migrationRequired ? 503 : 400 }
+      );
     }
-    const { status, fields } = validation;
+    const { status, fields, resendEmail } = validation;
 
     let previousStatusFromDb: string = previousStatus;
     let updatedOrder: unknown = null;
@@ -144,23 +148,8 @@ export async function PATCH(
       previousStatusFromDb = result?.previous_status ?? previousStatus;
       updatedOrder = result?.order ?? null;
     } else {
-      // Migration not applied: only legacy status changes can save.
-      const wantsFields =
-        fields.finalTotal !== null ||
-        fields.carrier !== null ||
-        fields.trackingNumber !== null ||
-        fields.invoiceNumber !== null ||
-        fields.invoiceAmount !== null ||
-        fields.invoiceTerms !== null;
-      if (!LEGACY_STATUSES.includes(status) || wantsFields) {
-        return NextResponse.json(
-          {
-            error:
-              'Fulfillment is not set up in the database yet. Apply the fulfillment migration, then try again.',
-          },
-          { status: 503 }
-        );
-      }
+      // Migration not applied: legacy validation above already
+      // guaranteed a legacy status with no fulfillment fields.
       const { data, error } = await supabase
         .from('orders')
         .update({ status, updated_at: new Date().toISOString() })
@@ -182,13 +171,23 @@ export async function PATCH(
       invoice_number: fields.invoiceNumber,
       invoice_amount: fields.invoiceAmount,
       invoice_terms: fields.invoiceTerms,
+      resend_email: resendEmail,
     });
 
-    // Email the customer only on a real status change — repeat
-    // saves of the same status (field edits) never resend. Logged
-    // to order_notifications; failures never block the update.
+    // Email the customer on a real status change, or on a
+    // same-status save where the admin explicitly asked to
+    // (re)send (resend_email: true — failed email, corrected
+    // tracking/final total). Default same-status saves never
+    // email. Logged to order_notifications; failures never block
+    // the update.
     let emailStatus: 'sent' | 'failed' | 'none' = 'none';
-    if (previousStatusFromDb !== status) {
+    if (
+      shouldEmailStatusUpdate(
+        isOrderStatus(previousStatusFromDb) ? previousStatusFromDb : previousStatus,
+        status,
+        resendEmail
+      )
+    ) {
       const items: CreatedOrderLine[] = (previous.order_items ?? []).map((item) => ({
         sku: item.sku,
         name:
@@ -250,6 +249,7 @@ export async function PATCH(
       status,
       previousStatus: previousStatusFromDb,
       emailStatus,
+      resendEmail,
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to update order';

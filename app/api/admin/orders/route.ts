@@ -91,10 +91,12 @@ export async function GET(request: Request) {
           .range(from, to);
       });
 
+    let fulfillmentSchemaReady = true;
     let { data: rawOrders, error: ordersError } = await loadOrders(
       `${BASE_SELECT.split(', order_items')[0]}, ${FULFILLMENT_COLUMNS}, order_items(id, sku, quantity, price_at_purchase)`
     );
     if (ordersError && isMissingFulfillmentSchemaError(ordersError)) {
+      fulfillmentSchemaReady = false;
       ({ data: rawOrders, error: ordersError } = await loadOrders(BASE_SELECT));
     }
 
@@ -179,7 +181,9 @@ export async function GET(request: Request) {
       };
     }) satisfies OrderSummary[];
 
-    return NextResponse.json({ orders: normalizedOrders });
+    // fulfillmentSchemaReady lets the admin UI offer only legacy
+    // statuses (no field inputs) until the migration is applied.
+    return NextResponse.json({ orders: normalizedOrders, fulfillmentSchemaReady });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to load orders';
     logger.error('Failed to load admin orders', { error: message });

@@ -6,11 +6,15 @@ import {
   allowedNextStatuses,
   isAllowedTransition,
   isMissingFulfillmentSchemaError,
+  legacyAllowedNextStatuses,
   parseFulfillment,
+  shouldEmailStatusUpdate,
   trackingUrl,
   validateFulfillmentUpdate,
+  validateLegacyFulfillmentUpdate,
   type FulfillmentFields,
 } from '@/lib/fulfillment';
+import { ESTIMATE_PRICING_NOTE } from '@/lib/pricing';
 import {
   buildNewOrderNotifications,
   buildStatusNotification,
@@ -162,6 +166,146 @@ describe('validateFulfillmentUpdate', () => {
   });
 });
 
+describe('legacy (pre-migration) fulfillment updates', () => {
+  it('allows shipped/fulfilled with no fulfillment fields', () => {
+    // Deploy-before-migration: the columns do not exist yet, so
+    // these must not demand final total / carrier / tracking.
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'shipped' }, 'pending')
+    ).toMatchObject({ ok: true, status: 'shipped', resendEmail: false });
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'fulfilled' }, 'pending')
+    ).toMatchObject({ ok: true, status: 'fulfilled' });
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'shipped' }, 'fulfilled').ok
+    ).toBe(true);
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'cancelled' }, 'pending').ok
+    ).toBe(true);
+    expect(legacyAllowedNextStatuses('pending')).toEqual([
+      'pending',
+      'fulfilled',
+      'shipped',
+      'cancelled',
+    ]);
+  });
+
+  it('accepts the explicit nulls the admin form sends for blank inputs', () => {
+    expect(
+      validateLegacyFulfillmentUpdate(
+        {
+          status: 'shipped',
+          final_total: null,
+          carrier: null,
+          tracking_number: '',
+          invoice_number: null,
+          invoice_amount: null,
+          invoice_terms: null,
+        },
+        'pending'
+      ).ok
+    ).toBe(true);
+  });
+
+  it('answers migrationRequired for post-migration statuses or fields', () => {
+    // Never silently drop a final total/tracking that cannot be stored.
+    for (const body of [
+      { status: 'confirmed', final_total: 55.5 },
+      { status: 'invoiced' },
+      { status: 'delivered' },
+      { status: 'shipped', carrier: 'UPS', tracking_number: '1Z999' },
+      { status: 'fulfilled', final_total: 55.5 },
+    ]) {
+      expect(validateLegacyFulfillmentUpdate(body, 'pending')).toMatchObject({
+        ok: false,
+        migrationRequired: true,
+      });
+    }
+  });
+
+  it('still rejects backward legacy moves as plain validation errors', () => {
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'cancelled' }, 'shipped')
+    ).toMatchObject({ ok: false });
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'pending' }, 'fulfilled').ok
+    ).toBe(false);
+    expect(
+      validateLegacyFulfillmentUpdate({ status: 'bogus' }, 'pending').ok
+    ).toBe(false);
+  });
+});
+
+describe('explicit resend / email-customer action', () => {
+  const stored: FulfillmentFields = {
+    ...EMPTY,
+    finalTotal: 55.5,
+    carrier: 'UPS',
+    trackingNumber: '1Z999',
+  };
+
+  it('defaults same-status saves to no email', () => {
+    const result = validateFulfillmentUpdate(
+      { status: 'shipped', tracking_number: '1ZCORRECTED' },
+      'shipped',
+      stored
+    );
+    expect(result).toMatchObject({ ok: true, resendEmail: false });
+    expect(shouldEmailStatusUpdate('shipped', 'shipped', false)).toBe(false);
+  });
+
+  it('resend_email on a same-status save emails with corrected fields', () => {
+    const result = validateFulfillmentUpdate(
+      { status: 'shipped', tracking_number: '1ZCORRECTED', resend_email: true },
+      'shipped',
+      stored
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      resendEmail: true,
+      fields: { trackingNumber: '1ZCORRECTED', finalTotal: 55.5 },
+    });
+    expect(shouldEmailStatusUpdate('shipped', 'shipped', true)).toBe(true);
+    // Aliases parse the same way.
+    expect(
+      validateFulfillmentUpdate(
+        { status: 'shipped', email_customer: true },
+        'shipped',
+        stored
+      )
+    ).toMatchObject({ ok: true, resendEmail: true });
+    // Legacy same-status resend works pre-migration too.
+    expect(
+      validateLegacyFulfillmentUpdate(
+        { status: 'shipped', resend_email: true },
+        'shipped'
+      )
+    ).toMatchObject({ ok: true, resendEmail: true });
+  });
+
+  it('status changes email regardless of the flag', () => {
+    expect(shouldEmailStatusUpdate('confirmed', 'shipped', false)).toBe(true);
+    expect(shouldEmailStatusUpdate('pending', 'cancelled', false)).toBe(true);
+  });
+
+  it('rejects a non-boolean flag and resend while still Received', () => {
+    expect(
+      validateFulfillmentUpdate(
+        { status: 'shipped', resend_email: 'yes' },
+        'shipped',
+        stored
+      ).ok
+    ).toBe(false);
+    expect(
+      validateFulfillmentUpdate(
+        { status: 'pending', resend_email: true },
+        'pending',
+        EMPTY
+      ).ok
+    ).toBe(false);
+  });
+});
+
 describe('trackingUrl', () => {
   it('derives carrier URLs and encodes the number', () => {
     expect(trackingUrl('UPS', '1Z 999')).toContain('ups.com/track?tracknum=1Z%20999');
@@ -250,15 +394,82 @@ describe('fulfillment emails', () => {
     expect(email?.text).toContain('Tracking number: ABC123');
     expect(email?.text).not.toContain('Track your shipment:');
   });
+
+  it('confirmed/invoiced/shipped/delivered demote the estimate, drop the note', () => {
+    const fulfillment: FulfillmentFields = {
+      finalTotal: 55.5,
+      carrier: 'UPS',
+      trackingNumber: '1Z999',
+      invoiceNumber: 'INV-1',
+      invoiceAmount: 55.5,
+      invoiceTerms: 'Net 30',
+    };
+    for (const status of ['confirmed', 'shipped', 'invoiced', 'delivered']) {
+      const email = buildStatusNotification({ ...CONTEXT, status, fulfillment });
+      expect(email?.text).toContain('Original estimate: $59.98');
+      expect(email?.text).not.toContain('Estimated total:');
+      expect(email?.text).not.toContain(ESTIMATE_PRICING_NOTE);
+      expect(email?.text).not.toContain(
+        'Prices shown are distributor list prices'
+      );
+    }
+    // The authoritative amounts still lead each email.
+    expect(
+      buildStatusNotification({ ...CONTEXT, status: 'confirmed', fulfillment })
+        ?.text
+    ).toContain('Final total: $55.50');
+    expect(
+      buildStatusNotification({ ...CONTEXT, status: 'invoiced', fulfillment })
+        ?.text
+    ).toContain('Invoice amount: $55.50');
+    expect(
+      buildStatusNotification({ ...CONTEXT, status: 'delivered', fulfillment })
+        ?.text
+    ).toContain('Final total: $55.50');
+  });
+
+  it('cancelled carries no estimate block; pre-confirmation keeps it', () => {
+    const cancelled = buildStatusNotification({
+      ...CONTEXT,
+      status: 'cancelled',
+      fulfillment: { ...EMPTY, finalTotal: 55.5 },
+    });
+    expect(cancelled?.text).not.toContain('Estimated total:');
+    expect(cancelled?.text).not.toContain('Original estimate:');
+    expect(cancelled?.text).not.toContain(ESTIMATE_PRICING_NOTE);
+
+    // Legacy fulfilled without a final total: nothing confirmed yet,
+    // so the full estimate label stays.
+    const fulfilled = buildStatusNotification({
+      ...CONTEXT,
+      status: 'fulfilled',
+      fulfillment: EMPTY,
+    });
+    expect(fulfilled?.text).toContain('Estimated total: $59.98');
+    expect(fulfilled?.text).toContain(ESTIMATE_PRICING_NOTE);
+  });
 });
 
 describe('schema tolerance helpers', () => {
-  it('detects missing-column/function errors only', () => {
-    expect(isMissingFulfillmentSchemaError({ code: '42703' })).toBe(true);
-    expect(isMissingFulfillmentSchemaError({ code: 'PGRST202' })).toBe(true);
+  it('detects missing-column/function errors by code only', () => {
+    for (const code of ['42703', '42883', 'PGRST202', 'PGRST204']) {
+      expect(isMissingFulfillmentSchemaError({ code })).toBe(true);
+    }
+    // RPC validation errors mention field names; matching the
+    // message would misreport them as a missing migration (503
+    // instead of the real 400). Code gates the check.
     expect(
-      isMissingFulfillmentSchemaError({ message: 'column orders.final_total does not exist' })
-    ).toBe(true);
+      isMissingFulfillmentSchemaError({
+        code: 'P0001',
+        message:
+          'Enter the carrier and tracking number before marking this order shipped.',
+      })
+    ).toBe(false);
+    expect(
+      isMissingFulfillmentSchemaError({
+        message: 'column orders.final_total does not exist',
+      })
+    ).toBe(false);
     expect(isMissingFulfillmentSchemaError({ code: '42501', message: 'denied' })).toBe(false);
     expect(isMissingFulfillmentSchemaError(null)).toBe(false);
   });

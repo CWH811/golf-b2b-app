@@ -142,10 +142,9 @@ describe('estimate pricing wording', () => {
     expect(formatEstimatedTotal(59.98)).toBe('Estimated total: $59.98');
   });
 
-  it('labels admin alert, customer confirmation, and status emails', () => {
+  it('labels admin alert and customer confirmation emails as estimates', () => {
     const [admin, customer] = buildNewOrderNotifications(CONTEXT, {});
-    const status = buildStatusNotification({ ...CONTEXT, status: 'shipped' });
-    for (const email of [admin, customer, status!]) {
+    for (const email of [admin, customer]) {
       expect(email.text).toContain('Estimated total: $59.98');
       expect(email.text).toContain(ESTIMATE_PRICING_NOTE);
       expect(email.text).toContain('@ Est. $29.99 = Est. $59.98');
@@ -153,6 +152,18 @@ describe('estimate pricing wording', () => {
     }
     expect(admin.subject).toContain('est. $59.98');
     expect(customer.subject).toContain('est. $59.98');
+  });
+
+  it('demotes the estimate once confirmed/shipped (no contradicting note)', () => {
+    // Post-confirmation the final/invoice amounts are the truth;
+    // the estimate is relabeled "Original estimate" and the
+    // final-price-confirmed-before-fulfillment note is dropped.
+    const status = buildStatusNotification({ ...CONTEXT, status: 'shipped' });
+    expect(status!.text).toContain('Original estimate: $59.98');
+    expect(status!.text).not.toContain('Estimated total: $59.98');
+    expect(status!.text).not.toContain(ESTIMATE_PRICING_NOTE);
+    expect(status!.text).toContain('@ Est. $29.99 = Est. $59.98');
+    expect(status!.text).not.toContain('\nTotal: $');
   });
 
   it('terms carry the estimate/final-price clause, not firm pricing', () => {

@@ -205,9 +205,16 @@ export function buildNewOrderNotifications(
  * confirmation (confirmed), shipment + tracking link (shipped),
  * invoice details (invoiced), delivered/cancelled notices, and a
  * generic fallback for legacy statuses. Null without an email.
- * Callers must only invoke this on a real status change (the admin
- * route compares previous vs new status), so repeat saves of the
- * same status never resend.
+ * Callers invoke this on a real status change, or on a same-status
+ * save where the admin explicitly asked to (re)send
+ * (resend_email: true); default same-status saves never resend.
+ *
+ * Estimate labeling: once an order is confirmed (or beyond), the
+ * final/invoice amounts are the truth, so the estimate is demoted
+ * to a small "Original estimate" line and the "final price
+ * confirmed before fulfillment" note is dropped — appending either
+ * would contradict the amounts above it. Pre-confirmation and
+ * legacy-without-final-total emails keep the full estimate label.
  */
 export function buildStatusNotification(
   context: OrderNotificationContext
@@ -271,6 +278,9 @@ export function buildStatusNotification(
     case 'delivered':
       subject = `GCore order ${context.orderNumber} delivered`;
       headline = `Your GCore order ${context.orderNumber}${forOrg} has been delivered.`;
+      if (f?.finalTotal != null) {
+        detailLines.push(`Final total: ${formatMoney(f.finalTotal)}`);
+      }
       detailLines.push('Thanks for ordering with GCore. Reply to this email if anything is not right.');
       break;
     case 'cancelled':
@@ -284,6 +294,23 @@ export function buildStatusNotification(
       break;
   }
 
+  // Confirmed-and-beyond (plus legacy fulfilled once a final total
+  // exists): relabel the estimate as the original estimate and drop
+  // the final-price note. Cancelled: no amounts are owed, so no
+  // estimate block at all. Everything else keeps the full label.
+  const confirmedOrBeyond =
+    status === 'confirmed' ||
+    status === 'shipped' ||
+    status === 'invoiced' ||
+    status === 'delivered' ||
+    (status === 'fulfilled' && f?.finalTotal != null);
+  const estimateLines =
+    status === 'cancelled'
+      ? []
+      : confirmedOrBeyond
+        ? [`Original estimate: ${formatMoney(context.total)}`]
+        : [formatEstimatedTotal(context.total), ESTIMATE_PRICING_NOTE];
+
   const lines = [
     greetingLine(context),
     '',
@@ -292,8 +319,7 @@ export function buildStatusNotification(
     ...(detailLines.length ? [...detailLines, ''] : []),
     lineItemsText(context.items),
     '',
-    formatEstimatedTotal(context.total),
-    ESTIMATE_PRICING_NOTE,
+    ...estimateLines,
     ...checkoutFieldsText(context),
     '',
     '— GCore',

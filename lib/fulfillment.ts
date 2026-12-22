@@ -9,7 +9,15 @@
 // offline) as long as the target stage's required fields are set.
 // 'fulfilled' is a legacy status kept readable; it ranks with
 // confirmed and can move forward to shipped/invoiced/delivered or
-// cancelled. Same-status saves edit fields and never re-email.
+// cancelled. Same-status saves edit fields and do not re-email
+// unless the admin explicitly asks (resend_email: true — e.g. the
+// status email failed, or tracking/final total was corrected).
+//
+// Deploy-before-migration: until the fulfillment columns/RPC exist,
+// only the legacy statuses (pending/fulfilled/shipped/cancelled)
+// can save, and only without fulfillment fields (there is nowhere
+// to store them). validateLegacyFulfillmentUpdate covers that path
+// so shipped/fulfilled stay reachable pre-migration.
 
 export type OrderStatus =
   | 'pending'
@@ -76,6 +84,62 @@ export function isAllowedTransition(from: OrderStatus, to: OrderStatus): boolean
   return allowedNextStatuses(from).includes(to);
 }
 
+/** Forward rank for stage gating (cancelled ranks below pending). */
+export function orderStatusRank(status: OrderStatus): number {
+  return STATUS_RANK[status];
+}
+
+/** Statuses the pre-fulfillment schema accepts. */
+export const LEGACY_ORDER_STATUSES: OrderStatus[] = [
+  'pending',
+  'fulfilled',
+  'shipped',
+  'cancelled',
+];
+
+/**
+ * Statuses reachable before the fulfillment migration is applied.
+ * Unlike the post-migration flow, pending -> fulfilled is a real
+ * transition here (it was the old "done" state), and shipped is
+ * terminal apart from same-status saves.
+ */
+export function legacyAllowedNextStatuses(from: OrderStatus): OrderStatus[] {
+  switch (from) {
+    case 'pending':
+      return ['pending', 'fulfilled', 'shipped', 'cancelled'];
+    case 'fulfilled':
+      return ['fulfilled', 'shipped', 'cancelled'];
+    case 'shipped':
+      return ['shipped'];
+    case 'cancelled':
+      return ['cancelled'];
+    default:
+      // A post-migration status cannot exist pre-migration; keep it
+      // selectable so a same-status save does not corrupt it.
+      return [from];
+  }
+}
+
+export function isLegacyAllowedTransition(
+  from: OrderStatus,
+  to: OrderStatus
+): boolean {
+  return legacyAllowedNextStatuses(from).includes(to);
+}
+
+/**
+ * Whether a save emails the customer: on a real status change, or
+ * on a same-status save where the admin explicitly chose to
+ * (re)send. Default same-status saves never email.
+ */
+export function shouldEmailStatusUpdate(
+  previousStatus: OrderStatus,
+  status: OrderStatus,
+  resendEmail: boolean
+): boolean {
+  return previousStatus !== status || resendEmail;
+}
+
 export interface FulfillmentFields {
   finalTotal: number | null;
   carrier: string | null;
@@ -126,8 +190,54 @@ function cleanAmount(
 }
 
 export type FulfillmentUpdateResult =
-  | { ok: true; status: OrderStatus; fields: FulfillmentFields }
-  | { ok: false; error: string };
+  | {
+      ok: true;
+      status: OrderStatus;
+      fields: FulfillmentFields;
+      /** Explicit "email customer" ask on a same-status save. */
+      resendEmail: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      /** True when only the fulfillment migration can unblock this. */
+      migrationRequired?: boolean;
+    };
+
+const EMPTY_FIELDS: FulfillmentFields = {
+  finalTotal: null,
+  carrier: null,
+  trackingNumber: null,
+  invoiceNumber: null,
+  invoiceAmount: null,
+  invoiceTerms: null,
+};
+
+function parseResendEmail(
+  record: Record<string, unknown>,
+  status: OrderStatus
+): { ok: true; value: boolean } | { ok: false; error: string } {
+  const raw =
+    'resend_email' in record
+      ? record.resend_email
+      : 'resendEmail' in record
+        ? record.resendEmail
+        : 'email_customer' in record
+          ? record.email_customer
+          : undefined;
+  if (raw === undefined) return { ok: true, value: false };
+  if (typeof raw !== 'boolean') {
+    return { ok: false, error: 'resend_email must be true or false.' };
+  }
+  if (raw && status === 'pending') {
+    return {
+      ok: false,
+      error:
+        'There is no status email to resend while the order is still Received.',
+    };
+  }
+  return { ok: true, value: raw };
+}
 
 /**
  * Validate an admin fulfillment PATCH body against the order's
@@ -229,7 +339,81 @@ export function validateFulfillmentUpdate(
     };
   }
 
-  return { ok: true, status, fields };
+  const resendEmail = parseResendEmail(record, status);
+  if (!resendEmail.ok) return resendEmail;
+
+  return { ok: true, status, fields, resendEmail: resendEmail.value };
+}
+
+/**
+ * Validate an admin PATCH while the fulfillment migration has not
+ * been applied yet. Legacy status transitions (pending ->
+ * fulfilled/shipped/cancelled, fulfilled -> shipped/cancelled)
+ * save with no fulfillment fields — there are no columns to store
+ * them in. Asking for a post-migration status, or sending any
+ * non-empty fulfillment field, is migrationRequired (the route
+ * answers 503) rather than silently dropping the values. Explicit
+ * nulls/empty strings (what the admin form sends for blank inputs)
+ * are fine.
+ */
+export function validateLegacyFulfillmentUpdate(
+  body: unknown,
+  currentStatus: OrderStatus
+): FulfillmentUpdateResult {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'Invalid request body.' };
+  }
+  const record = body as Record<string, unknown>;
+  const status = record.status ?? currentStatus;
+  if (!isOrderStatus(status)) {
+    return {
+      ok: false,
+      error: `Invalid status. Must be one of: ${VALID_ORDER_STATUSES.join(', ')}`,
+    };
+  }
+  const migrationRequired = {
+    ok: false as const,
+    migrationRequired: true,
+    error:
+      'Fulfillment is not set up in the database yet. Apply the fulfillment migration, then try again.',
+  };
+  if (!LEGACY_ORDER_STATUSES.includes(status)) {
+    return migrationRequired;
+  }
+  if (!isLegacyAllowedTransition(currentStatus, status)) {
+    return {
+      ok: false,
+      error: `Cannot move an order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[status]}.`,
+    };
+  }
+  const fieldKeys = [
+    'final_total',
+    'finalTotal',
+    'carrier',
+    'tracking_number',
+    'trackingNumber',
+    'invoice_number',
+    'invoiceNumber',
+    'invoice_amount',
+    'invoiceAmount',
+    'invoice_terms',
+    'invoiceTerms',
+  ];
+  const wantsFields = fieldKeys.some((key) => {
+    const value = record[key];
+    return value !== undefined && value !== null && value !== '';
+  });
+  if (wantsFields) {
+    return migrationRequired;
+  }
+  const resendEmail = parseResendEmail(record, status);
+  if (!resendEmail.ok) return resendEmail;
+  return {
+    ok: true,
+    status,
+    fields: { ...EMPTY_FIELDS },
+    resendEmail: resendEmail.value,
+  };
 }
 
 /** Carrier tracking URL, or null for unknown carriers (show plain). */
@@ -263,17 +447,17 @@ export function trackingUrl(
  * function not found, PGRST204 column not found in schema cache.
  * Lets reads fall back to the legacy column set so the app can
  * deploy before or after the migration.
+ *
+ * Gated on the error CODE only, never the message: RPC validation
+ * errors (P0001) mention field names like "carrier" ("Enter the
+ * carrier and tracking number…") and must surface as 400s, not be
+ * mistaken for a missing migration.
  */
 export function isMissingFulfillmentSchemaError(
   error: { code?: string; message?: string } | null | undefined
 ): boolean {
   if (!error) return false;
-  if (['42703', '42883', 'PGRST202', 'PGRST204'].includes(error.code ?? '')) {
-    return true;
-  }
-  return /final_total|confirmed_at|carrier|tracking_number|shipped_at|invoice_number|invoice_amount|invoice_terms|invoiced_at|delivered_at|admin_update_order_fulfillment/.test(
-    error.message ?? ''
-  );
+  return ['42703', '42883', 'PGRST202', 'PGRST204'].includes(error.code ?? '');
 }
 
 export const FULFILLMENT_COLUMNS =

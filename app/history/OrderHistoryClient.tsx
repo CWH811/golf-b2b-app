@@ -13,7 +13,7 @@ import {
   type OrderHistoryRecord,
   type OrderStatus,
 } from '@/src/lib/types/orders';
-import { trackingUrl } from '@/lib/fulfillment';
+import { orderStatusRank, trackingUrl } from '@/lib/fulfillment';
 import {
   ESTIMATE_PRICING_NOTE,
   ESTIMATED_PRICE_SHORT_LABEL,
@@ -31,6 +31,31 @@ const STATUS_COLORS: Record<OrderStatus, string> = {
   delivered: 'bg-[#39FF14]/10 text-[#39FF14] border-[#39FF14]/20',
   cancelled: 'bg-red-500/10 text-red-400 border-red-500/20',
 };
+
+/**
+ * Stage gating for fulfillment fields: a field entered early for a
+ * future stage (tracking typed while Confirmed, invoice while
+ * Shipped, final total while Received) stays hidden until the
+ * order actually reaches that stage. Cancelled ranks below
+ * Received, so none of them show on a cancelled order.
+ */
+function showFinalTotal(order: OrderHistoryRecord): boolean {
+  return (
+    order.fulfillment?.finalTotal != null && orderStatusRank(order.status) >= 1
+  );
+}
+function showTracking(order: OrderHistoryRecord): boolean {
+  return (
+    Boolean(order.fulfillment?.trackingNumber) &&
+    orderStatusRank(order.status) >= 2
+  );
+}
+function showInvoice(order: OrderHistoryRecord): boolean {
+  return (
+    Boolean(order.fulfillment?.invoiceNumber) &&
+    orderStatusRank(order.status) >= 3
+  );
+}
 
 export function OrderHistoryClient() {
   const router = useRouter();
@@ -243,12 +268,24 @@ export function OrderHistoryClient() {
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{ESTIMATED_TOTAL_LABEL}</p>
-                      <p className="text-lg font-bold text-white">{formatMoney(order.total)}</p>
-                      {order.fulfillment?.finalTotal != null && (
-                        <p className="text-xs font-semibold text-teal-300">
-                          Final total: {formatMoney(order.fulfillment.finalTotal)}
-                        </p>
+                      {showFinalTotal(order) ? (
+                        <>
+                          {/* Once confirmed, the final total is the
+                              headline amount (shown once, here) and
+                              the estimate is demoted below it. */}
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-teal-300">Final total</p>
+                          <p className="text-lg font-bold text-white">
+                            {formatMoney(order.fulfillment!.finalTotal!)}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            Original estimate: {formatMoney(order.total)}
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{ESTIMATED_TOTAL_LABEL}</p>
+                          <p className="text-lg font-bold text-white">{formatMoney(order.total)}</p>
+                        </>
                       )}
                       <p className="text-xs text-slate-400">{order.item_count} item{order.item_count !== 1 ? 's' : ''}</p>
                     </div>
@@ -279,19 +316,9 @@ export function OrderHistoryClient() {
                     </div>
 
                     {order.fulfillment &&
-                      (order.fulfillment.finalTotal != null ||
-                        order.fulfillment.trackingNumber ||
-                        order.fulfillment.invoiceNumber) && (
+                      (showTracking(order) || showInvoice(order)) && (
                         <div className="mt-3 space-y-1 border-t border-white/10 pt-3 text-sm text-slate-400">
-                          {order.fulfillment.finalTotal != null && (
-                            <p>
-                              Final total:{' '}
-                              <span className="font-semibold text-teal-300">
-                                {formatMoney(order.fulfillment.finalTotal)}
-                              </span>
-                            </p>
-                          )}
-                          {order.fulfillment.trackingNumber && (
+                          {showTracking(order) && (
                             <p>
                               {order.fulfillment.carrier
                                 ? `${order.fulfillment.carrier} tracking: `
@@ -320,7 +347,7 @@ export function OrderHistoryClient() {
                               )}
                             </p>
                           )}
-                          {order.fulfillment.invoiceNumber && (
+                          {showInvoice(order) && (
                             <p>
                               Invoice{' '}
                               <span className="text-slate-200">

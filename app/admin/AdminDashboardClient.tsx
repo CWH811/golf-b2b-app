@@ -28,6 +28,7 @@ const ORDER_FILTERS: { label: string; value: OrderStatus | 'all' }[] = [
 
 export function AdminDashboardClient() {
   const [orders, setOrders] = useState<AdminOrderSummary[]>([]);
+  const [fulfillmentSchemaReady, setFulfillmentSchemaReady] = useState(true);
   const [catalog, setCatalog] = useState<AdminCatalogRecord[]>([]);
   const [fleet, setFleet] = useState<GolfCartFleetRow[]>([]);
   const [activity, setActivity] = useState<AdminAuditLogEntry[]>([]);
@@ -68,6 +69,7 @@ export function AdminDashboardClient() {
       const fleetData = await fleetResponse.json();
 
       setOrders(ordersData.orders ?? []);
+      setFulfillmentSchemaReady(ordersData.fulfillmentSchemaReady !== false);
       setCatalog(catalogData.catalog ?? []);
       setFleet(fleetData.fleet ?? []);
 
@@ -266,6 +268,7 @@ export function AdminDashboardClient() {
             loading={loading}
             onRefresh={loadData}
             searchQuery={searchQuery}
+            fulfillmentSchemaReady={fulfillmentSchemaReady}
           />
         </div>
       ) : activeTab === 'customers' ? (

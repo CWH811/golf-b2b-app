@@ -5,6 +5,7 @@ import type { AdminOrderSummary } from '@/src/lib/types/admin';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/src/lib/types/orders';
 import {
   allowedNextStatuses,
+  legacyAllowedNextStatuses,
   trackingUrl,
   type FulfillmentRecord,
 } from '@/lib/fulfillment';
@@ -20,6 +21,12 @@ type OrdersTableProps = {
   loading: boolean;
   onRefresh: () => Promise<void>;
   searchQuery: string;
+  /**
+   * False until the fulfillment migration is applied: only legacy
+   * statuses (Received/Fulfilled/Shipped/Cancelled) can save, with
+   * no fulfillment field inputs. Defaults to true.
+   */
+  fulfillmentSchemaReady?: boolean;
 };
 
 type Draft = {
@@ -63,7 +70,13 @@ const inputClass =
   'w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-[#39FF14]/50 focus:outline-none';
 const labelClass = 'block text-[10px] font-bold uppercase tracking-wide text-slate-500';
 
-export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: OrdersTableProps) {
+export function AdminOrdersTable({
+  orders,
+  loading,
+  onRefresh,
+  searchQuery,
+  fulfillmentSchemaReady = true,
+}: OrdersTableProps) {
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -83,23 +96,35 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
       [order.id]: { ...draftFor(order), ...patch },
     }));
 
-  const handleSave = async (order: AdminOrderSummary) => {
+  const handleSave = async (order: AdminOrderSummary, resendEmail = false) => {
     const draft = draftFor(order);
     setUpdatingOrderId(order.id);
     try {
       const res = await fetch(`/api/admin/orders/${order.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: draft.status,
-          final_total: draft.finalTotal === '' ? null : Number(draft.finalTotal),
-          carrier: draft.carrier || null,
-          tracking_number: draft.trackingNumber || null,
-          invoice_number: draft.invoiceNumber || null,
-          invoice_amount:
-            draft.invoiceAmount === '' ? null : Number(draft.invoiceAmount),
-          invoice_terms: draft.invoiceTerms || null,
-        }),
+        body: JSON.stringify(
+          fulfillmentSchemaReady
+            ? {
+                status: draft.status,
+                final_total:
+                  draft.finalTotal === '' ? null : Number(draft.finalTotal),
+                carrier: draft.carrier || null,
+                tracking_number: draft.trackingNumber || null,
+                invoice_number: draft.invoiceNumber || null,
+                invoice_amount:
+                  draft.invoiceAmount === '' ? null : Number(draft.invoiceAmount),
+                invoice_terms: draft.invoiceTerms || null,
+                // Explicit same-status (re)send; omitted otherwise so
+                // repeat saves never email by default.
+                ...(resendEmail ? { resend_email: true } : {}),
+              }
+            : {
+                // Pre-migration: legacy status only, no fields to store.
+                status: draft.status,
+                ...(resendEmail ? { resend_email: true } : {}),
+              }
+        ),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -163,9 +188,18 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
         <p className="mt-1 text-sm text-slate-400">
           Received → Confirmed (final total) → Shipped (carrier + tracking) →
           Invoiced → Delivered. Each status change emails the customer once;
-          repeat saves do not resend. Totals are estimates at distributor
-          list price. {FINAL_PRICE_NOTE}
+          repeat saves do not resend unless you choose “Save &amp; email
+          customer”. Totals are estimates at distributor list price.{' '}
+          {FINAL_PRICE_NOTE}
         </p>
+        {!fulfillmentSchemaReady && (
+          <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
+            Fulfillment fields are not set up in the database yet, so orders
+            can only be marked Fulfilled, Shipped, or Cancelled for now.
+            Final total, tracking, and invoice entry unlock once the
+            fulfillment migration is applied.
+          </p>
+        )}
       </div>
       <div className="overflow-x-auto">
         {loading ? (
@@ -315,13 +349,18 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
                                 }
                                 className={`${inputClass} mt-1 cursor-pointer`}
                               >
-                                {allowedNextStatuses(order.status).map((s) => (
+                                {(fulfillmentSchemaReady
+                                  ? allowedNextStatuses(order.status)
+                                  : legacyAllowedNextStatuses(order.status)
+                                ).map((s) => (
                                   <option key={s} value={s} className="bg-[#17191c]">
                                     {ORDER_STATUS_LABELS[s]}
                                   </option>
                                 ))}
                               </select>
                             </div>
+                            {fulfillmentSchemaReady && (
+                              <>
                             <div>
                               <label className={labelClass} htmlFor={`final-${order.id}`}>
                                 Final total ($)
@@ -417,7 +456,9 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
                                 className={`${inputClass} mt-1`}
                               />
                             </div>
-                            <div className="flex items-end">
+                              </>
+                            )}
+                            <div className="flex flex-col justify-end gap-2">
                               <button
                                 type="button"
                                 onClick={() => void handleSave(order)}
@@ -430,6 +471,17 @@ export function AdminOrdersTable({ orders, loading, onRefresh, searchQuery }: Or
                                     ? `Save & email: ${ORDER_STATUS_LABELS[draft.status]}`
                                     : 'Save'}
                               </button>
+                              {draft.status === order.status &&
+                                order.status !== 'pending' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSave(order, true)}
+                                    disabled={updatingOrderId === order.id}
+                                    className="w-full rounded-lg border border-white/20 px-4 py-2 text-sm font-semibold text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-60"
+                                  >
+                                    Save &amp; email customer
+                                  </button>
+                                )}
                             </div>
                           </div>
                           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">

@@ -1,3 +1,4 @@
+import type { FulfillmentRecord } from '@/lib/fulfillment';
 import type { OrderStatus } from './orders';
 
 export type AdminOrderItem = {
@@ -19,6 +20,9 @@ export type AdminOrderSummary = {
   delivery_address?: string | null;
   notes?: string | null;
   order_items: AdminOrderItem[];
+  fulfillment?: FulfillmentRecord;
+  customer_name?: string | null;
+  org_name?: string | null;
 };
 
 export type AdminOrderNotification = {

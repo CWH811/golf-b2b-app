@@ -14,6 +14,7 @@ import {
   type NotificationRpcClient,
 } from '@/lib/notifications';
 import { createRateLimiter } from '@/lib/rate-limit';
+import { fetchOrderContact, type OrderContactClient } from '@/lib/order-contact';
 
 // Step 3 reorder: the source order's SKUs/quantities go through the
 // same create_order RPC as checkout, so lines are re-priced at
@@ -145,6 +146,10 @@ export async function POST(
       });
     }
 
+    const contact = await fetchOrderContact(
+      supabase as unknown as OrderContactClient,
+      user.id
+    );
     const notificationResults = await sendOrderNotifications(
       supabase as unknown as NotificationRpcClient,
       order.orderId,
@@ -154,6 +159,8 @@ export async function POST(
         total: order.total,
         items: order.items,
         customerEmail: user.email ?? null,
+        contactName: contact.contactName,
+        orgName: contact.orgName,
         sourceOrderNumber: source.order_number ?? null,
       })
     );

@@ -90,7 +90,7 @@ describe('buildStatusNotification', () => {
     const notification = buildStatusNotification({ ...CONTEXT, status: 'shipped' });
     expect(notification?.kind).toBe('order_status');
     expect(notification?.recipient).toBe('customer@example.com');
-    expect(notification?.subject).toBe('GCore order GC-1001 is now shipped');
+    expect(notification?.subject).toBe('GCore order GC-1001 shipped');
   });
 
   it('returns null without a customer email or status', () => {

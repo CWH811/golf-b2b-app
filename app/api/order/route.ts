@@ -15,6 +15,7 @@ import {
   type NotificationRpcClient,
 } from '@/lib/notifications';
 import { createRateLimiter } from '@/lib/rate-limit';
+import { fetchOrderContact, type OrderContactClient } from '@/lib/order-contact';
 
 // Step 3: orders are created by the create_order RPC in one
 // transaction — pricing, visibility, stock, order number, and total
@@ -119,6 +120,10 @@ export async function POST(request: Request) {
 
     // Log + attempt both emails. sendOrderNotifications never
     // throws; undelivered rows surface in the admin panel.
+    const contact = await fetchOrderContact(
+      supabase as unknown as OrderContactClient,
+      user.id
+    );
     const notificationResults = await sendOrderNotifications(
       supabase as unknown as NotificationRpcClient,
       order.orderId,
@@ -128,6 +133,8 @@ export async function POST(request: Request) {
         total: order.total,
         items: order.items,
         customerEmail: user.email ?? null,
+        contactName: contact.contactName,
+        orgName: contact.orgName,
         poNumber,
         deliveryAddress,
         notes,

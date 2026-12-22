@@ -8,7 +8,12 @@ import {
   clearAttemptKey,
   getOrCreateAttemptKey,
 } from '@/lib/idempotency-client';
-import type { OrderHistoryRecord, OrderStatus } from '@/src/lib/types/orders';
+import {
+  ORDER_STATUS_LABELS,
+  type OrderHistoryRecord,
+  type OrderStatus,
+} from '@/src/lib/types/orders';
+import { trackingUrl } from '@/lib/fulfillment';
 import {
   ESTIMATE_PRICING_NOTE,
   ESTIMATED_PRICE_SHORT_LABEL,
@@ -19,8 +24,11 @@ import {
 
 const STATUS_COLORS: Record<OrderStatus, string> = {
   pending: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
+  confirmed: 'bg-teal-500/10 text-teal-300 border-teal-500/20',
   fulfilled: 'bg-[#39FF14]/10 text-[#39FF14] border-[#39FF14]/20',
-  shipped: 'bg-[#007BFF]/10 text-[#007BFF] border-[#007BFF]/20',
+  shipped: 'bg-[#007BFF]/10 text-[#6db3ff] border-[#007BFF]/20',
+  invoiced: 'bg-purple-500/10 text-purple-300 border-purple-500/20',
+  delivered: 'bg-[#39FF14]/10 text-[#39FF14] border-[#39FF14]/20',
   cancelled: 'bg-red-500/10 text-red-400 border-red-500/20',
 };
 
@@ -218,7 +226,7 @@ export function OrderHistoryClient() {
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs text-slate-400">{order.order_number ?? `#${order.id.slice(0, 8)}`}</span>
                         <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide ${STATUS_COLORS[order.status] ?? 'bg-white/10 text-slate-400 border-white/10'}`}>
-                          {order.status}
+                          {ORDER_STATUS_LABELS[order.status] ?? order.status}
                         </span>
                       </div>
                       <p className="mt-2 text-sm text-slate-300">
@@ -237,6 +245,11 @@ export function OrderHistoryClient() {
                     <div className="text-right shrink-0">
                       <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{ESTIMATED_TOTAL_LABEL}</p>
                       <p className="text-lg font-bold text-white">{formatMoney(order.total)}</p>
+                      {order.fulfillment?.finalTotal != null && (
+                        <p className="text-xs font-semibold text-teal-300">
+                          Final total: {formatMoney(order.fulfillment.finalTotal)}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-400">{order.item_count} item{order.item_count !== 1 ? 's' : ''}</p>
                     </div>
                   </div>
@@ -264,6 +277,70 @@ export function OrderHistoryClient() {
                         </div>
                       ))}
                     </div>
+
+                    {order.fulfillment &&
+                      (order.fulfillment.finalTotal != null ||
+                        order.fulfillment.trackingNumber ||
+                        order.fulfillment.invoiceNumber) && (
+                        <div className="mt-3 space-y-1 border-t border-white/10 pt-3 text-sm text-slate-400">
+                          {order.fulfillment.finalTotal != null && (
+                            <p>
+                              Final total:{' '}
+                              <span className="font-semibold text-teal-300">
+                                {formatMoney(order.fulfillment.finalTotal)}
+                              </span>
+                            </p>
+                          )}
+                          {order.fulfillment.trackingNumber && (
+                            <p>
+                              {order.fulfillment.carrier
+                                ? `${order.fulfillment.carrier} tracking: `
+                                : 'Tracking: '}
+                              {trackingUrl(
+                                order.fulfillment.carrier,
+                                order.fulfillment.trackingNumber
+                              ) ? (
+                                <a
+                                  href={
+                                    trackingUrl(
+                                      order.fulfillment.carrier,
+                                      order.fulfillment.trackingNumber
+                                    ) ?? undefined
+                                  }
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-semibold text-[#6db3ff] underline"
+                                >
+                                  {order.fulfillment.trackingNumber}
+                                </a>
+                              ) : (
+                                <span className="text-slate-200">
+                                  {order.fulfillment.trackingNumber}
+                                </span>
+                              )}
+                            </p>
+                          )}
+                          {order.fulfillment.invoiceNumber && (
+                            <p>
+                              Invoice{' '}
+                              <span className="text-slate-200">
+                                {order.fulfillment.invoiceNumber}
+                              </span>
+                              {order.fulfillment.invoiceAmount != null && (
+                                <>
+                                  {' • '}
+                                  <span className="text-slate-200">
+                                    {formatMoney(order.fulfillment.invoiceAmount)}
+                                  </span>
+                                </>
+                              )}
+                              {order.fulfillment.invoiceTerms && (
+                                <> • {order.fulfillment.invoiceTerms}</>
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                     {(order.po_number || order.delivery_address || order.notes) && (
                       <div className="mt-3 space-y-1 border-t border-white/10 pt-3 text-sm text-slate-400">

@@ -17,8 +17,11 @@ import type { GolfCartFleetRow } from '@/src/lib/types/golfCart';
 
 const ORDER_FILTERS: { label: string; value: OrderStatus | 'all' }[] = [
   { label: 'All', value: 'all' },
-  { label: 'Pending', value: 'pending' },
+  { label: 'Received', value: 'pending' },
+  { label: 'Confirmed', value: 'confirmed' },
   { label: 'Shipped', value: 'shipped' },
+  { label: 'Invoiced', value: 'invoiced' },
+  { label: 'Delivered', value: 'delivered' },
   { label: 'Fulfilled', value: 'fulfilled' },
   { label: 'Cancelled', value: 'cancelled' },
 ];

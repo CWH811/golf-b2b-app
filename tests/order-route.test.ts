@@ -166,8 +166,11 @@ describe('POST /api/order', () => {
       p_delivery_address: '1 Fairway Dr',
       p_notes: 'Gate code 1234',
     });
-    // No direct table writes: orders only exist via the RPC.
-    expect(mockFrom).not.toHaveBeenCalled();
+    // No direct order-table access: orders only exist via the RPC.
+    // (A profiles read for email personalization is allowed.)
+    const tables = mockFrom.mock.calls.map(([table]) => table);
+    expect(tables).not.toContain('orders');
+    expect(tables).not.toContain('order_items');
   });
 
   it('logs both notifications and marks them provider_not_configured without failing the order', async () => {

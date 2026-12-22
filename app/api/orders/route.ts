@@ -4,6 +4,12 @@ import { cookies } from 'next/headers';
 import type { OrderHistoryRecord, OrderStatus } from '@/src/lib/types/orders';
 import { VALID_ORDER_STATUSES } from '@/src/lib/types/orders';
 import { logger } from '@/lib/logger';
+import {
+  EMPTY_FULFILLMENT,
+  FULFILLMENT_COLUMNS,
+  isMissingFulfillmentSchemaError,
+  parseFulfillment,
+} from '@/lib/fulfillment';
 
 type RawOrderItem = {
   id: string;
@@ -24,7 +30,12 @@ type RawOrder = {
   delivery_address: string | null;
   notes: string | null;
   order_items?: RawOrderItem[] | null;
+  [key: string]: unknown;
 };
+
+const BASE_SELECT =
+  'id, order_number, status, created_at, updated_at, total, po_number, delivery_address, notes, order_items(id, sku, quantity, price_at_purchase, products(name))';
+const FULL_SELECT = `${BASE_SELECT.split(', order_items')[0]}, ${FULFILLMENT_COLUMNS}, order_items(id, sku, quantity, price_at_purchase, products(name))`;
 
 export async function GET() {
   try {
@@ -54,18 +65,26 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
     }
 
-    const { data: orders, error: ordersError } = await supabase
-      .from('orders')
-      .select('id, order_number, status, created_at, updated_at, total, po_number, delivery_address, notes, order_items(id, sku, quantity, price_at_purchase, products(name))')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
-      .limit(50);
+    const loadOrders = (select: string) =>
+      supabase
+        .from('orders')
+        .select(select)
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(50);
 
+    // Fulfillment columns when present; legacy fallback so this
+    // deploys before or after the fulfillment migration.
+    let { data: rawOrders, error: ordersError } = await loadOrders(FULL_SELECT);
+    if (ordersError && isMissingFulfillmentSchemaError(ordersError)) {
+      ({ data: rawOrders, error: ordersError } = await loadOrders(BASE_SELECT));
+    }
     if (ordersError) {
       throw ordersError;
     }
+    const orders = (rawOrders ?? []) as unknown as RawOrder[];
 
-    const normalizedOrders: OrderHistoryRecord[] = (orders ?? []).map((order: RawOrder) => {
+    const normalizedOrders: OrderHistoryRecord[] = orders.map((order) => {
       const items = (order.order_items ?? []).map((item) => ({
         id: item.id,
         sku: item.sku,
@@ -96,6 +115,8 @@ export async function GET() {
         delivery_address: order.delivery_address ?? null,
         notes: order.notes ?? null,
         items,
+        fulfillment:
+          'final_total' in order ? parseFulfillment(order) : EMPTY_FULFILLMENT,
       } satisfies OrderHistoryRecord;
     });
 

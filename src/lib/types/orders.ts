@@ -1,6 +1,7 @@
-export type OrderStatus = 'pending' | 'fulfilled' | 'shipped' | 'cancelled';
+import type { FulfillmentRecord, OrderStatus } from '@/lib/fulfillment';
 
-export const VALID_ORDER_STATUSES: OrderStatus[] = ['pending', 'fulfilled', 'shipped', 'cancelled'];
+export type { OrderStatus };
+export { VALID_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/lib/fulfillment';
 
 export type OrderHistoryItem = {
   id: string;
@@ -22,6 +23,7 @@ export type OrderHistoryRecord = {
   delivery_address?: string | null;
   notes?: string | null;
   items: OrderHistoryItem[];
+  fulfillment?: FulfillmentRecord;
 };
 
 export type ReorderPayload = {

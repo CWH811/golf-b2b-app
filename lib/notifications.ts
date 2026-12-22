@@ -22,6 +22,12 @@ import {
   formatEstimatedTotal,
   formatMoney,
 } from '@/lib/pricing';
+import {
+  ORDER_STATUS_LABELS,
+  isOrderStatus,
+  trackingUrl,
+  type FulfillmentFields,
+} from '@/lib/fulfillment';
 
 export type OrderNotificationKind =
   | 'new_order_admin'
@@ -48,6 +54,12 @@ export interface OrderNotificationContext {
   sourceOrderNumber?: string | null;
   /** New status, for order_status notifications. */
   status?: string | null;
+  /** Contact first/full name for the greeting, when known. */
+  contactName?: string | null;
+  /** Course/organization name, when known. */
+  orgName?: string | null;
+  /** Fulfillment fields for confirmed/shipped/invoiced emails. */
+  fulfillment?: FulfillmentFields | null;
 }
 
 /** Outcome of the customer confirmation email, for honest UI copy. */
@@ -107,6 +119,17 @@ function lineItemsText(items: CreatedOrderLine[]): string {
     .join('\n');
 }
 
+/** "Hi Sam," / "Hi Sam and the Granite Falls team," style greeting. */
+export function greetingLine(context: OrderNotificationContext): string {
+  const name = cleanAccountField(context.contactName);
+  const org = cleanAccountField(context.orgName);
+  const firstName = name ? name.split(' ')[0] : null;
+  if (firstName && org) return `Hi ${firstName} and the ${org} team,`;
+  if (firstName) return `Hi ${firstName},`;
+  if (org) return `Hi ${org} team,`;
+  return 'Hi,';
+}
+
 function checkoutFieldsText(context: OrderNotificationContext): string[] {
   const lines: string[] = [];
   if (context.poNumber) lines.push(`PO number: ${context.poNumber}`);
@@ -151,6 +174,8 @@ export function buildNewOrderNotifications(
 
   if (context.customerEmail) {
     const customerLines = [
+      greetingLine(context),
+      '',
       `Thanks — your GCore order ${context.orderNumber} has been received.`,
       '',
       lineItemsText(context.items),
@@ -159,12 +184,15 @@ export function buildNewOrderNotifications(
       ESTIMATE_PRICING_NOTE,
       ...checkoutFieldsText(context),
       '',
-      'We will follow up when your order status changes.',
+      'We will confirm the final price with you before fulfillment, then email you again when your order ships and when it is invoiced.',
+      '',
+      'Questions? Reply to this email.',
+      '— GCore',
     ];
     notifications.push({
       kind: 'order_confirmation',
       recipient: context.customerEmail,
-      subject: `GCore order ${context.orderNumber} confirmed — est. ${formatMoney(context.total)}`,
+      subject: `GCore order ${context.orderNumber} received — est. ${formatMoney(context.total)}`,
       text: customerLines.join('\n'),
     });
   }
@@ -172,26 +200,108 @@ export function buildNewOrderNotifications(
   return notifications;
 }
 
-/** Customer email for an admin status change. Null without an email. */
+/**
+ * Customer email for an admin fulfillment status change: final-price
+ * confirmation (confirmed), shipment + tracking link (shipped),
+ * invoice details (invoiced), delivered/cancelled notices, and a
+ * generic fallback for legacy statuses. Null without an email.
+ * Callers must only invoke this on a real status change (the admin
+ * route compares previous vs new status), so repeat saves of the
+ * same status never resend.
+ */
 export function buildStatusNotification(
   context: OrderNotificationContext
 ): OrderNotification | null {
   if (!context.customerEmail || !context.status) {
     return null;
   }
+  const status = context.status;
+  const f = context.fulfillment ?? null;
+  const label = isOrderStatus(status) ? ORDER_STATUS_LABELS[status] : status;
+  const org = cleanAccountField(context.orgName);
+  const forOrg = org ? ` for ${org}` : '';
+
+  let subject: string;
+  let headline: string;
+  const detailLines: string[] = [];
+
+  switch (status) {
+    case 'confirmed':
+      subject = `GCore order ${context.orderNumber} confirmed — final total ${f?.finalTotal != null ? formatMoney(f.finalTotal) : 'to follow'}`;
+      headline = `Good news — your GCore order ${context.orderNumber}${forOrg} is confirmed.`;
+      if (f?.finalTotal != null) {
+        detailLines.push(`Final total: ${formatMoney(f.finalTotal)}`);
+        detailLines.push(
+          'This is the final price for this order, confirmed before fulfillment as promised.'
+        );
+      }
+      detailLines.push('We will email you with tracking as soon as it ships.');
+      break;
+    case 'shipped': {
+      const url = trackingUrl(f?.carrier, f?.trackingNumber);
+      subject = `GCore order ${context.orderNumber} shipped${f?.carrier ? ` via ${cleanAccountField(f.carrier)}` : ''}`;
+      headline = `Your GCore order ${context.orderNumber}${forOrg} has shipped.`;
+      if (f?.finalTotal != null) {
+        detailLines.push(`Final total: ${formatMoney(f.finalTotal)}`);
+      }
+      if (f?.carrier) detailLines.push(`Carrier: ${cleanAccountField(f.carrier)}`);
+      if (f?.trackingNumber) {
+        detailLines.push(`Tracking number: ${cleanAccountField(f.trackingNumber)}`);
+      }
+      if (url) detailLines.push(`Track your shipment: ${url}`);
+      break;
+    }
+    case 'invoiced':
+      subject = `GCore invoice ${f?.invoiceNumber ? cleanAccountField(f.invoiceNumber) : ''} for order ${context.orderNumber}`.replace('  ', ' ');
+      headline = `Your GCore order ${context.orderNumber}${forOrg} has been invoiced.`;
+      if (f?.invoiceNumber) {
+        detailLines.push(`Invoice number: ${cleanAccountField(f.invoiceNumber)}`);
+      }
+      if (f?.invoiceAmount != null) {
+        detailLines.push(`Invoice amount: ${formatMoney(f.invoiceAmount)}`);
+      }
+      if (f?.invoiceTerms) {
+        detailLines.push(`Terms: ${cleanAccountField(f.invoiceTerms)}`);
+      }
+      if (context.poNumber) {
+        detailLines.push(`PO number: ${context.poNumber}`);
+      }
+      detailLines.push('Questions about this invoice? Reply to this email.');
+      break;
+    case 'delivered':
+      subject = `GCore order ${context.orderNumber} delivered`;
+      headline = `Your GCore order ${context.orderNumber}${forOrg} has been delivered.`;
+      detailLines.push('Thanks for ordering with GCore. Reply to this email if anything is not right.');
+      break;
+    case 'cancelled':
+      subject = `GCore order ${context.orderNumber} cancelled`;
+      headline = `Your GCore order ${context.orderNumber}${forOrg} has been cancelled.`;
+      detailLines.push('Questions? Reply to this email.');
+      break;
+    default:
+      subject = `GCore order ${context.orderNumber} is now ${status}`;
+      headline = `Your GCore order ${context.orderNumber} is now ${label.toLowerCase()}.`;
+      break;
+  }
+
   const lines = [
-    `Your GCore order ${context.orderNumber} is now ${context.status}.`,
+    greetingLine(context),
     '',
+    headline,
+    '',
+    ...(detailLines.length ? [...detailLines, ''] : []),
     lineItemsText(context.items),
     '',
     formatEstimatedTotal(context.total),
     ESTIMATE_PRICING_NOTE,
     ...checkoutFieldsText(context),
+    '',
+    '— GCore',
   ];
   return {
     kind: 'order_status',
     recipient: context.customerEmail,
-    subject: `GCore order ${context.orderNumber} is now ${context.status}`,
+    subject,
     text: lines.join('\n'),
   };
 }

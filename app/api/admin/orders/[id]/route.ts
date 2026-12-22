@@ -9,26 +9,44 @@ import {
   type NotificationRpcClient,
 } from '@/lib/notifications';
 import type { CreatedOrderLine } from '@/lib/orders';
+import {
+  EMPTY_FULFILLMENT,
+  FULFILLMENT_COLUMNS,
+  isMissingFulfillmentSchemaError,
+  isOrderStatus,
+  parseFulfillment,
+  validateFulfillmentUpdate,
+  type OrderStatus,
+} from '@/lib/fulfillment';
+import { fetchOrderContact, type OrderContactClient } from '@/lib/order-contact';
 
 type OrderRow = {
   id: string;
   order_number: string | null;
   status: string;
+  user_id: string;
   user_email: string | null;
   total: number | null;
   po_number: string | null;
   delivery_address: string | null;
   notes: string | null;
+  org_id?: string | null;
   order_items?: {
     sku: string;
     quantity: number;
     price_at_purchase: number;
     products?: { name: string | null } | { name: string | null }[] | null;
   }[] | null;
+  [key: string]: unknown;
 };
 
-const ORDER_SELECT =
-  'id, order_number, status, user_email, total, po_number, delivery_address, notes, order_items(sku, quantity, price_at_purchase, products(name))';
+const BASE_SELECT =
+  'id, order_number, status, user_id, user_email, total, po_number, delivery_address, notes, org_id, order_items(sku, quantity, price_at_purchase, products(name))';
+const FULL_SELECT = `${BASE_SELECT.split(', order_items')[0]}, ${FULFILLMENT_COLUMNS}, order_items(sku, quantity, price_at_purchase, products(name))`;
+
+// Legacy statuses the pre-fulfillment schema accepts; used only as a
+// fallback when the fulfillment migration has not been applied yet.
+const LEGACY_STATUSES: OrderStatus[] = ['pending', 'fulfilled', 'shipped', 'cancelled'];
 
 export async function PATCH(
   request: Request,
@@ -41,54 +59,136 @@ export async function PATCH(
     }
 
     const { id } = await params;
-    const body = (await request.json()) as { status?: string };
-    const { status } = body;
+    const body = (await request.json().catch(() => null)) as unknown;
 
-    if (!status || typeof status !== 'string') {
-      return NextResponse.json({ error: 'Status is required' }, { status: 400 });
-    }
-
-    const validStatuses = ['pending', 'fulfilled', 'shipped', 'cancelled'];
-    if (!validStatuses.includes(status)) {
-      return NextResponse.json(
-        { error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` },
-        { status: 400 }
-      );
-    }
-
-    // Read first so a no-op status "change" does not email the
-    // customer, and a missing order is a clean 404.
-    const { data: existing, error: existingError } = await supabase
+    // Read first (fulfillment columns when present, legacy fallback
+    // otherwise) so validation sees stored fields, a missing order
+    // is a clean 404, and a same-status save does not re-email.
+    let existingResult = await supabase
       .from('orders')
-      .select(ORDER_SELECT)
+      .select(FULL_SELECT)
       .eq('id', id)
       .maybeSingle();
-
-    if (existingError) {
-      throw existingError;
+    let schemaReady = true;
+    if (
+      existingResult.error &&
+      isMissingFulfillmentSchemaError(existingResult.error)
+    ) {
+      schemaReady = false;
+      existingResult = await supabase
+        .from('orders')
+        .select(BASE_SELECT)
+        .eq('id', id)
+        .maybeSingle();
     }
-    if (!existing) {
+    if (existingResult.error) {
+      throw existingResult.error;
+    }
+    if (!existingResult.data) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
+    const previous = existingResult.data as unknown as OrderRow;
+    const previousStatus: OrderStatus = isOrderStatus(previous.status)
+      ? previous.status
+      : 'pending';
+    const existingFulfillment =
+      'final_total' in previous ? parseFulfillment(previous) : EMPTY_FULFILLMENT;
 
-    const { data, error } = await supabase
-      .from('orders')
-      .update({ status, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .select()
-      .single();
+    const validation = validateFulfillmentUpdate(
+      body,
+      previousStatus,
+      existingFulfillment
+    );
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 });
+    }
+    const { status, fields } = validation;
 
-    if (error) {
-      throw error;
+    let previousStatusFromDb: string = previousStatus;
+    let updatedOrder: unknown = null;
+
+    if (schemaReady) {
+      // Admin-only RPC: re-validates the transition under a row lock
+      // (so concurrent saves cannot double-email), stamps the stage
+      // timestamps, and returns the true previous status.
+      const { data, error } = await supabase.rpc(
+        'admin_update_order_fulfillment',
+        {
+          p_order_id: id,
+          p_status: status,
+          p_final_total: fields.finalTotal,
+          p_carrier: fields.carrier,
+          p_tracking_number: fields.trackingNumber,
+          p_invoice_number: fields.invoiceNumber,
+          p_invoice_amount: fields.invoiceAmount,
+          p_invoice_terms: fields.invoiceTerms,
+        }
+      );
+      if (error) {
+        if (isMissingFulfillmentSchemaError(error)) {
+          return NextResponse.json(
+            {
+              error:
+                'Fulfillment is not set up in the database yet. Apply the fulfillment migration, then try again.',
+            },
+            { status: 503 }
+          );
+        }
+        // RPC validation messages are plain-language and safe to show.
+        return NextResponse.json({ error: error.message }, { status: 400 });
+      }
+      const result = data as {
+        previous_status?: string;
+        order?: unknown;
+      } | null;
+      previousStatusFromDb = result?.previous_status ?? previousStatus;
+      updatedOrder = result?.order ?? null;
+    } else {
+      // Migration not applied: only legacy status changes can save.
+      const wantsFields =
+        fields.finalTotal !== null ||
+        fields.carrier !== null ||
+        fields.trackingNumber !== null ||
+        fields.invoiceNumber !== null ||
+        fields.invoiceAmount !== null ||
+        fields.invoiceTerms !== null;
+      if (!LEGACY_STATUSES.includes(status) || wantsFields) {
+        return NextResponse.json(
+          {
+            error:
+              'Fulfillment is not set up in the database yet. Apply the fulfillment migration, then try again.',
+          },
+          { status: 503 }
+        );
+      }
+      const { data, error } = await supabase
+        .from('orders')
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) {
+        throw error;
+      }
+      updatedOrder = data;
     }
 
-    await logAdminAction(supabase, user, 'update_order_status', 'order', id, { status });
+    await logAdminAction(supabase, user, 'update_order_status', 'order', id, {
+      status,
+      previous_status: previousStatusFromDb,
+      final_total: fields.finalTotal,
+      carrier: fields.carrier,
+      tracking_number: fields.trackingNumber,
+      invoice_number: fields.invoiceNumber,
+      invoice_amount: fields.invoiceAmount,
+      invoice_terms: fields.invoiceTerms,
+    });
 
-    // Step 3: email the customer on a real status change. Logged to
-    // order_notifications and attempted via the configured provider;
-    // failures surface in the admin panel and never block the update.
-    const previous = existing as OrderRow;
-    if (previous.status !== status) {
+    // Email the customer only on a real status change — repeat
+    // saves of the same status (field edits) never resend. Logged
+    // to order_notifications; failures never block the update.
+    let emailStatus: 'sent' | 'failed' | 'none' = 'none';
+    if (previousStatusFromDb !== status) {
       const items: CreatedOrderLine[] = (previous.order_items ?? []).map((item) => ({
         sku: item.sku,
         name:
@@ -99,6 +199,11 @@ export async function PATCH(
         price_at_purchase: item.price_at_purchase,
         line_total: Math.round(item.quantity * item.price_at_purchase * 100) / 100,
       }));
+      const contact = await fetchOrderContact(
+        supabase as unknown as OrderContactClient,
+        previous.user_id,
+        previous.org_id ?? null
+      );
       const notification = buildStatusNotification({
         orderId: id,
         orderNumber: previous.order_number ?? id.slice(0, 8),
@@ -108,17 +213,21 @@ export async function PATCH(
             : items.reduce((sum, item) => sum + item.line_total, 0),
         items,
         customerEmail: previous.user_email,
+        contactName: contact.contactName,
+        orgName: contact.orgName,
         poNumber: previous.po_number,
         deliveryAddress: previous.delivery_address,
         notes: previous.notes,
         status,
+        fulfillment: fields,
       });
       if (notification) {
-        await sendOrderNotifications(
+        const results = await sendOrderNotifications(
           supabase as unknown as NotificationRpcClient,
           id,
           [notification]
         );
+        emailStatus = results[0]?.status === 'sent' ? 'sent' : 'failed';
       } else {
         logger.warn('Order status changed but customer has no email', {
           orderId: id,
@@ -127,19 +236,21 @@ export async function PATCH(
       }
     }
 
-    // Non-blocking: push the new status to GoHighLevel as a contact
-    // tag so sales/support can see order progress without a
-    // dedicated GHL pipeline integration. Never blocks the response —
-    // CRM availability must not affect order management.
-    if (data?.user_email) {
+    if (previous.user_email) {
       syncContactToGoHighLevel({
-        email: data.user_email,
+        email: previous.user_email,
         tags: ['GCore Order', `GCore Order: ${status}`],
         source: 'GCore Order Status Update',
       }).catch(() => {});
     }
 
-    return NextResponse.json({ success: true, order: data });
+    return NextResponse.json({
+      success: true,
+      order: updatedOrder,
+      status,
+      previousStatus: previousStatusFromDb,
+      emailStatus,
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to update order';
     logger.error('Failed to update order status', { error: message });

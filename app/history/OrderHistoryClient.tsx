@@ -1,8 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BottomNav } from '@/components/BottomNav';
+import {
+  REORDER_ATTEMPTS_KEY,
+  clearAttemptKey,
+  getOrCreateAttemptKey,
+} from '@/lib/idempotency-client';
 import type { OrderHistoryRecord, OrderStatus } from '@/src/lib/types/orders';
 import {
   ESTIMATE_PRICING_NOTE,
@@ -27,7 +32,10 @@ export function OrderHistoryClient() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [reorderingId, setReorderingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-
+  // One idempotency key per reorder attempt per source order:
+  // kept across retries, cleared after success so a later,
+  // intentional reorder creates a new order.
+  const reorderAttempts = useRef(new Map<string, string>());
   const showToast = (msg: string, durationMs = 3000) => {
     setToast(msg);
     setTimeout(() => setToast(null), durationMs);
@@ -62,13 +70,25 @@ export function OrderHistoryClient() {
   const handleReorder = async (orderId: string) => {
     setReorderingId(orderId);
     try {
+      if (!reorderAttempts.current.has(orderId)) {
+        reorderAttempts.current.set(
+          orderId,
+          getOrCreateAttemptKey(REORDER_ATTEMPTS_KEY, orderId)
+        );
+      }
       const res = await fetch(`/api/orders/${orderId}/reorder`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idempotencyKey: reorderAttempts.current.get(orderId),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Failed to reorder');
       }
+      reorderAttempts.current.delete(orderId);
+      clearAttemptKey(REORDER_ATTEMPTS_KEY, orderId);
       showToast(
         data.orderNumber
           ? `Reordered as ${data.orderNumber} — ${ESTIMATED_TOTAL_LABEL.toLowerCase()} ${formatMoney(Number(data.total ?? 0))} at current estimated prices`

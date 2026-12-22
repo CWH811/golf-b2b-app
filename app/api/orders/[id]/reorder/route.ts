@@ -3,6 +3,7 @@ import { logger } from '@/lib/logger';
 import { createSessionSupabaseClient } from '@/lib/supabase-server';
 import {
   isOrderUserError,
+  isValidIdempotencyKey,
   orderErrorStatus,
   parseCreatedOrder,
 } from '@/lib/orders';
@@ -32,7 +33,7 @@ type RawSourceOrder = {
 };
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   let id: string | undefined;
@@ -70,6 +71,18 @@ export async function POST(
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
+    const body = await request.json().catch(() => null);
+    const rawKey =
+      body && typeof body === 'object'
+        ? (body as Record<string, unknown>).idempotencyKey
+        : null;
+    if (!isValidIdempotencyKey(rawKey)) {
+      return NextResponse.json(
+        { error: 'Invalid order request. Please refresh the page and try again.' },
+        { status: 400 }
+      );
+    }
+
     const source = sourceOrder as RawSourceOrder;
     const sourceItems = (source.order_items ?? []).filter(
       (item) => item.sku && item.quantity > 0
@@ -90,6 +103,7 @@ export async function POST(
       p_po_number: null,
       p_delivery_address: null,
       p_notes: null,
+      p_client_request_id: rawKey.trim().toLowerCase(),
     });
 
     if (rpcError) {
@@ -117,6 +131,18 @@ export async function POST(
         { error: 'Failed to reorder. Please try again.' },
         { status: 500 }
       );
+    }
+
+    if (order.replayed) {
+      return NextResponse.json({
+        success: true,
+        orderId: order.orderId,
+        orderNumber: order.orderNumber,
+        total: order.total,
+        items: order.items,
+        confirmationEmail: 'none',
+        replayed: true,
+      });
     }
 
     const notificationResults = await sendOrderNotifications(

@@ -45,9 +45,13 @@ function mockSourceOrder(order: unknown) {
   return { select, eqId, eqUser };
 }
 
-function reorderRequest() {
+const KEY = '123e4567-e89b-12d3-a456-426614174000';
+
+function reorderRequest(body: unknown = { idempotencyKey: KEY }) {
   return new Request('http://localhost/api/orders/order-old/reorder', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
 }
 
@@ -155,6 +159,53 @@ describe('POST /api/orders/[id]/reorder', () => {
       p_po_number: null,
       p_delivery_address: null,
       p_notes: null,
+      p_client_request_id: KEY,
     });
+  });
+
+  it('returns the original order on replay without duplicate notifications', async () => {
+    signIn();
+    mockSourceOrder({
+      id: 'order-old',
+      order_number: 'GC-1000',
+      order_items: [{ sku: 'GB-12', quantity: 2 }],
+    });
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'create_order') {
+        return {
+          data: {
+            order_id: 'order-new',
+            order_number: 'GC-1002',
+            total: 69.98,
+            items: [],
+            replayed: true,
+          },
+          error: null,
+        };
+      }
+      return { data: 'notification-1', error: null };
+    });
+
+    const response = await POST(reorderRequest(), PARAMS);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.orderNumber).toBe('GC-1002');
+    expect(body.replayed).toBe(true);
+    expect(
+      mockRpc.mock.calls.some(([name]) => name === 'queue_order_notification')
+    ).toBe(false);
+  });
+
+  it('rejects a missing idempotency key', async () => {
+    signIn();
+    mockSourceOrder({
+      id: 'order-old',
+      order_number: 'GC-1000',
+      order_items: [{ sku: 'GB-12', quantity: 2 }],
+    });
+    const response = await POST(reorderRequest({}), PARAMS);
+    expect(response.status).toBe(400);
+    expect(mockRpc).not.toHaveBeenCalledWith('create_order', expect.anything());
   });
 });

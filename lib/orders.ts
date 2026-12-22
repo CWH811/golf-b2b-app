@@ -21,6 +21,8 @@ export interface OrderLineInput {
 export interface ValidatedOrderPayload {
   /** Duplicate SKUs aggregated into a single line, sorted by SKU. */
   items: OrderLineInput[];
+  /** Client-generated UUID identifying one checkout attempt. */
+  idempotencyKey: string;
   poNumber: string | null;
   deliveryAddress: string | null;
   notes: string | null;
@@ -29,6 +31,13 @@ export interface ValidatedOrderPayload {
 export type OrderPayloadResult =
   | { ok: true; value: ValidatedOrderPayload }
   | { ok: false; error: string };
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidIdempotencyKey(value: unknown): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value.trim());
+}
 
 function optionalText(
   value: unknown,
@@ -120,12 +129,21 @@ export function validateOrderPayload(body: unknown): OrderPayloadResult {
   const notes = optionalText(record.notes, 'Notes', MAX_ORDER_NOTES_LENGTH);
   if (!notes.ok) return notes;
 
+  const rawKey = record.idempotencyKey ?? record.idempotency_key;
+  if (!isValidIdempotencyKey(rawKey)) {
+    return {
+      ok: false,
+      error: 'Invalid order request. Please refresh the page and try again.',
+    };
+  }
+
   return {
     ok: true,
     value: {
       items: [...quantityBySku.entries()]
         .map(([sku, quantity]) => ({ sku, quantity }))
         .sort((a, b) => a.sku.localeCompare(b.sku)),
+      idempotencyKey: (rawKey as string).trim().toLowerCase(),
       poNumber: poNumber.value,
       deliveryAddress: deliveryAddress.value,
       notes: notes.value,
@@ -146,6 +164,8 @@ export interface CreatedOrder {
   orderNumber: string;
   total: number;
   items: CreatedOrderLine[];
+  /** True when create_order returned an earlier order for the same key. */
+  replayed: boolean;
 }
 
 function asNumber(value: unknown): number {
@@ -185,7 +205,13 @@ export function parseCreatedOrder(data: unknown): CreatedOrder | null {
             : asNumber(item.line_total),
       };
     });
-  return { orderId, orderNumber, total: asNumber(record.total), items };
+  return {
+    orderId,
+    orderNumber,
+    total: asNumber(record.total),
+    items,
+    replayed: record.replayed === true,
+  };
 }
 
 /**

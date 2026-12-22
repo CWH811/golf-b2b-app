@@ -69,13 +69,14 @@ export async function POST(request: Request) {
     if (!validation.ok) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
-    const { items, poNumber, deliveryAddress, notes } = validation.value;
+    const { items, idempotencyKey, poNumber, deliveryAddress, notes } = validation.value;
 
     const { data, error: rpcError } = await supabase.rpc('create_order', {
       p_items: items,
       p_po_number: poNumber,
       p_delivery_address: deliveryAddress,
       p_notes: notes,
+      p_client_request_id: idempotencyKey,
     });
 
     if (rpcError) {
@@ -99,6 +100,21 @@ export async function POST(request: Request) {
         { error: 'Failed to submit order. Please try again.' },
         { status: 500 }
       );
+    }
+
+    // Replay of an earlier submit with the same idempotency key:
+    // the original request already sent notifications and CRM
+    // sync, so return the original order without repeating them.
+    if (order.replayed) {
+      return NextResponse.json({
+        success: true,
+        orderId: order.orderId,
+        orderNumber: order.orderNumber,
+        total: order.total,
+        items: order.items,
+        confirmationEmail: 'none',
+        replayed: true,
+      });
     }
 
     // Log + attempt both emails. sendOrderNotifications never

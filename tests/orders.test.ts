@@ -7,6 +7,8 @@ import {
 } from '@/lib/orders';
 import { createRateLimiter } from '@/lib/rate-limit';
 
+const KEY = '123e4567-e89b-12d3-a456-426614174000';
+
 describe('validateOrderPayload', () => {
   it('accepts items plus snake_case checkout fields, ignoring client prices', () => {
     const result = validateOrderPayload({
@@ -14,6 +16,7 @@ describe('validateOrderPayload', () => {
       po_number: ' PO-42 ',
       delivery_address: '1 Fairway Dr',
       notes: 'Gate code 1234',
+      idempotencyKey: KEY,
     });
     expect(result).toEqual({
       ok: true,
@@ -22,6 +25,7 @@ describe('validateOrderPayload', () => {
         poNumber: 'PO-42',
         deliveryAddress: '1 Fairway Dr',
         notes: 'Gate code 1234',
+        idempotencyKey: KEY,
       },
     });
   });
@@ -30,6 +34,7 @@ describe('validateOrderPayload', () => {
     const result = validateOrderPayload({
       items: [{ sku: 'GB-12', quantity: 1 }],
       poNumber: 'PO-7',
+      idempotencyKey: KEY,
     });
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -46,6 +51,7 @@ describe('validateOrderPayload', () => {
         { sku: 'AA-1', quantity: 2 },
         { sku: 'ZZ-1', quantity: 3 },
       ],
+      idempotencyKey: KEY,
     });
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -125,6 +131,7 @@ describe('parseCreatedOrder', () => {
       orderId: 'order-abc',
       orderNumber: 'GC-1001',
       total: 59.98,
+      replayed: false,
       items: [
         {
           sku: 'GB-12',
@@ -135,6 +142,27 @@ describe('parseCreatedOrder', () => {
         },
       ],
     });
+  });
+
+  it('flags replayed orders', () => {
+    const parsed = parseCreatedOrder({
+      order_id: 'order-abc',
+      order_number: 'GC-1001',
+      total: 59.98,
+      items: [],
+      replayed: true,
+    });
+    expect(parsed?.replayed).toBe(true);
+  });
+
+  it('rejects missing or invalid idempotency keys', () => {
+    for (const idempotencyKey of [undefined, null, '', 'not-a-uuid', 42]) {
+      const result = validateOrderPayload({
+        items: [{ sku: 'GB-12', quantity: 1 }],
+        idempotencyKey,
+      });
+      expect(result.ok).toBe(false);
+    }
   });
 
   it('returns null for unexpected shapes', () => {

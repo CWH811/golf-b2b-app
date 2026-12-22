@@ -44,11 +44,17 @@ function signIn(email: string | null = 'customer@example.com') {
   });
 }
 
+const KEY = '123e4567-e89b-12d3-a456-426614174000';
+
 function createOrderRequest(body: unknown) {
+  const withKey =
+    body && typeof body === 'object' && !('idempotencyKey' in body)
+      ? { ...(body as Record<string, unknown>), idempotencyKey: KEY }
+      : body;
   return new Request('http://localhost/api/order', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(withKey),
   });
 }
 
@@ -155,6 +161,7 @@ describe('POST /api/order', () => {
 
     expect(mockRpc).toHaveBeenCalledWith('create_order', {
       p_items: [{ sku: 'GB-12', quantity: 2 }],
+      p_client_request_id: KEY,
       p_po_number: 'PO-42',
       p_delivery_address: '1 Fairway Dr',
       p_notes: 'Gate code 1234',
@@ -303,5 +310,43 @@ describe('POST /api/order', () => {
 
     expect(response.status).toBe(500);
     expect(body.error).not.toContain('relation');
+  });
+
+  it('returns the original order on replay without duplicate notifications', async () => {
+    signIn();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'create_order') {
+        return { data: { ...CREATED_ORDER, replayed: true }, error: null };
+      }
+      return { data: 'notification-1', error: null };
+    });
+
+    const response = await POST(
+      createOrderRequest({ items: [{ sku: 'GB-12', quantity: 2 }] })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(body.orderNumber).toBe('GC-1001');
+    expect(body.replayed).toBe(true);
+    // No notification queueing on replay.
+    expect(mockRpc).not.toHaveBeenCalledWith(
+      'queue_order_notification',
+      expect.anything()
+    );
+  });
+
+  it('rejects a missing idempotency key', async () => {
+    signIn();
+    mockRpcSuccess();
+    const response = await POST(
+      createOrderRequest({
+        items: [{ sku: 'GB-12', quantity: 1 }],
+        idempotencyKey: null,
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(mockRpc).not.toHaveBeenCalledWith('create_order', expect.anything());
   });
 });

@@ -2,12 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ShoppingCart, ArrowLeft, Trash2, Minus, Plus, CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { supabase } from "@/lib/supabase";
 import { useCartStore } from "@/lib/store";
+import {
+  CHECKOUT_ATTEMPT_KEY,
+  clearAttemptKey,
+  getOrCreateAttemptKey,
+} from "@/lib/idempotency-client";
 import { BottomNav } from "@/components/BottomNav";
 import {
   ESTIMATE_PRICING_NOTE,
@@ -50,6 +55,10 @@ export default function CartPage() {
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [notes, setNotes] = useState("");
   const [confirmation, setConfirmation] = useState<OrderConfirmation | null>(null);
+  // One idempotency key per checkout attempt: kept across retries
+  // of the same cart/fields, regenerated when they change or after
+  // a successful order, so a retry can never duplicate the order.
+  const checkoutAttempt = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const subtotal = getTotal();
 
@@ -73,6 +82,20 @@ export default function CartPage() {
         return;
       }
 
+      // Fingerprint on items only: PO/address/notes are not
+      // persisted, so including them would break key restore
+      // after a refresh. The attempt is persisted (24h) so a
+      // refresh-and-resubmit replays instead of duplicating.
+      const fingerprint = JSON.stringify(
+        items.map((item) => [item.sku, item.quantity]).sort()
+      );
+      if (checkoutAttempt.current?.fingerprint !== fingerprint) {
+        checkoutAttempt.current = {
+          fingerprint,
+          key: getOrCreateAttemptKey(CHECKOUT_ATTEMPT_KEY, fingerprint),
+        };
+      }
+
       // Prices are decided server-side from the catalog; the cart
       // only sends SKUs, quantities, and checkout fields.
       const response = await fetch("/api/order", {
@@ -86,6 +109,7 @@ export default function CartPage() {
           po_number: poNumber.trim() || null,
           delivery_address: deliveryAddress.trim() || null,
           notes: notes.trim() || null,
+          idempotencyKey: checkoutAttempt.current.key,
         }),
       });
 
@@ -95,6 +119,10 @@ export default function CartPage() {
         throw new Error(data.error || "Checkout failed.");
       }
 
+      if (checkoutAttempt.current) {
+        clearAttemptKey(CHECKOUT_ATTEMPT_KEY, checkoutAttempt.current.fingerprint);
+        checkoutAttempt.current = null;
+      }
       clearCart();
       setConfirmation({
         orderNumber: data.orderNumber ?? data.orderId,

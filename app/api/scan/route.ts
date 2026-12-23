@@ -36,6 +36,7 @@ type ProductRecord = {
   category?: string | null;
   supplier?: string | null;
   description?: string | null;
+  image_url?: string | null;
 };
 
 type AIResult = {
@@ -44,7 +45,7 @@ type AIResult = {
   confidence: number;
   reasoning: string;
   needs_review?: boolean;
-  product_details?: { sku: string; name: string; base_price: number };
+  product_details?: { sku: string; name: string; base_price: number; image_url: string | null; supplier: string | null; category: string | null };
   error?: string;
   timeout?: boolean;
   low_light?: boolean;
@@ -209,7 +210,7 @@ export async function POST(request: Request) {
       (from, to) =>
         supabase
           .from('products')
-          .select('sku, name, sell_price, is_visible, status, category, supplier, description')
+          .select('sku, name, sell_price, is_visible, status, category, supplier, description, image_url')
           .order('sku', { ascending: true })
           .range(from, to)
     );
@@ -240,6 +241,7 @@ export async function POST(request: Request) {
         category: product.category ?? null,
         supplier: product.supplier ?? null,
         description: product.description ?? null,
+        image_url: product.image_url ?? null,
       }));
 
     if (productList.length === 0) {
@@ -383,6 +385,9 @@ Return ONLY a JSON object with these exact keys:
           sku: matchedProduct.sku,
           name: matchedProduct.name,
           base_price: matchedProduct.base_price,
+          image_url: matchedProduct.image_url ?? null,
+          supplier: matchedProduct.supplier ?? null,
+          category: matchedProduct.category ?? null,
         },
       } as AIResult);
     }

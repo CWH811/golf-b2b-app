@@ -14,6 +14,8 @@ import { BottomNav } from "@/components/BottomNav";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { customerPrice, isCustomerVisible, type CatalogProduct } from "@/lib/catalog";
+import { VariantPicker, type VariantRow } from "@/components/VariantPicker";
+import { fetchVariantFamily } from "@/lib/variants-client";
 import {
   ESTIMATE_PRICING_NOTE,
   ESTIMATED_PRICE_LABEL,
@@ -35,6 +37,8 @@ export default function CatalogProductPage() {
   const [loading, setLoading] = useState(true);
   const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
+  const [variants, setVariants] = useState<VariantRow[]>([]);
+  const [variantsSku, setVariantsSku] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,8 +52,19 @@ export default function CatalogProductPage() {
         .maybeSingle();
       if (cancelled) return;
       const row = (data ?? null) as CatalogProduct | null;
-      setProduct(row && isCustomerVisible(row) ? row : null);
+      const visible = row && isCustomerVisible(row) ? row : null;
+      setProduct(visible);
       setLoading(false);
+      if (visible) {
+        const rows = await fetchVariantFamily({
+          sku: visible.sku, name: visible.name,
+          price: customerPrice(visible) ?? 0,
+          supplier: visible.supplier ?? null,
+          category: visible.category ?? null,
+          image_url: visible.image_url ?? null,
+        });
+        if (!cancelled) { setVariants(rows); setVariantsSku(visible.sku); }
+      }
     }
     if (sku) void load();
     return () => {
@@ -88,7 +103,7 @@ export default function CatalogProductPage() {
           <ArrowLeft className="h-4 w-4" /> Catalog
         </button>
 
-        {loading ? (
+        {loading || (product && product.sku !== sku) ? (
           <p className="mt-8 text-sm text-slate-400">Loading product…</p>
         ) : !product ? (
           <Card className="mt-8 border border-white/10 bg-[#000000]/80 backdrop-blur-xl">
@@ -117,6 +132,14 @@ export default function CatalogProductPage() {
               </p>
             </CardHeader>
             <CardContent className="space-y-4">
+              {product.image_url?.startsWith("https://") ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={product.image_url} alt={product.name} referrerPolicy="no-referrer" className="mx-auto max-h-64 w-auto rounded-2xl object-contain" />
+              ) : (
+                <div className="flex h-28 w-full items-center justify-center rounded-2xl border border-dashed border-white/15 bg-black/40 text-xs font-bold uppercase tracking-widest text-slate-500">
+                  No photo available
+                </div>
+              )}
               {product.description && (
                 <p className="text-sm leading-relaxed text-slate-300">{product.description}</p>
               )}
@@ -134,6 +157,16 @@ export default function CatalogProductPage() {
                   {ESTIMATE_PRICING_NOTE}
                 </p>
               </div>
+              {variantsSku !== product.sku ? (
+                <p className="py-2 text-sm text-slate-400">Checking color options…</p>
+              ) : variants.length >= 2 ? (
+                <VariantPicker
+                  key={product.sku}
+                  variants={variants}
+                  currentSku={product.sku}
+                  onAdd={(items) => items.forEach(addItem)}
+                />
+              ) : (
               <div className="flex items-center gap-3">
                 <label className="text-sm text-slate-400" htmlFor="quantity">
                   Qty
@@ -157,6 +190,7 @@ export default function CatalogProductPage() {
                   {added ? "Added ✓" : "Add to Cart"}
                 </Button>
               </div>
+              )}
             </CardContent>
           </Card>
         )}

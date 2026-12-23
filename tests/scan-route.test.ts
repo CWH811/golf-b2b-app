@@ -217,6 +217,9 @@ describe('POST /api/scan', () => {
       sku: 'GB-12',
       name: 'Golf Balls (Pack of 12)',
       base_price: 29.99,
+      image_url: null,
+      supplier: null,
+      category: null,
     });
   });
 
@@ -245,6 +248,9 @@ describe('POST /api/scan', () => {
       sku: 'GB-12',
       name: 'Golf Balls (Pack of 12)',
       base_price: 29.99,
+      image_url: null,
+      supplier: null,
+      category: null,
     });
   });
 

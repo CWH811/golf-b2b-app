@@ -6,7 +6,7 @@
 // the scan-result states were polished (review routing for
 // low-confidence matches, friendly failure messages).
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useCartStore } from "@/lib/store";
@@ -16,6 +16,8 @@ import { BottomNav } from "@/components/BottomNav";
 import { ShoppingCart } from "lucide-react";
 import { useAccount } from "@/lib/use-account";
 import { scanUiState } from "@/lib/scan";
+import { VariantPicker, type VariantRow } from "@/components/VariantPicker";
+import { fetchVariantFamily } from "@/lib/variants-client";
 import {
   ESTIMATED_PRICE_LABEL,
   ESTIMATED_TOTAL_LABEL,
@@ -32,6 +34,9 @@ type ScanResult = {
     sku: string;
     name: string;
     base_price: number;
+    image_url?: string | null;
+    supplier?: string | null;
+    category?: string | null;
   };
   error?: string;
   needs_review?: boolean;
@@ -65,6 +70,11 @@ export default function ScannerPage() {
 
     setIsScanning(true);
     setScanResult(null);
+    setDismissedSku(null);
+    setQuantity(1);
+    setVariants([]);
+    setVariantsSku(null);
+    setImgError(false);
 
     try {
       const formData = new FormData();
@@ -116,14 +126,52 @@ export default function ScannerPage() {
     }
   };
 
+  const [quantity, setQuantity] = useState(1);
+  const [variants, setVariants] = useState<VariantRow[]>([]);
+  const [variantsSku, setVariantsSku] = useState<string | null>(null);
+  const [imgError, setImgError] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const [dismissedSku, setDismissedSku] = useState<string | null>(null);
+  const confirmOpen = Boolean(
+    scanResult?.match_found && scanResult.product_details &&
+    dismissedSku !== scanResult.product_details.sku
+  );
+  const setConfirmOpen = (open: boolean) => {
+    if (!open) setDismissedSku(scanResult?.product_details?.sku ?? null);
+  };
+
+  useEffect(() => {
+    const pd = scanResult?.product_details;
+    if (!pd || !scanResult?.match_found) return;
+    let cancelled = false;
+    void fetchVariantFamily({
+      sku: pd.sku, name: pd.name, price: pd.base_price,
+      supplier: pd.supplier ?? null, category: pd.category ?? null,
+      image_url: pd.image_url ?? null,
+    }).then((rows) => { if (!cancelled) { setVariants(rows); setVariantsSku(pd.sku); } });
+    return () => { cancelled = true; };
+  }, [scanResult]);
+
+  useEffect(() => {
+    if (!confirmOpen) return;
+    dialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDismissedSku(scanResult?.product_details?.sku ?? null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmOpen, scanResult]);
+
   const handleAddToCart = () => {
     if (scanResult?.product_details) {
       addItem({
         sku: scanResult.product_details.sku,
         name: scanResult.product_details.name,
         price: scanResult.product_details.base_price,
-        quantity: 1,
+        quantity,
       });
+      setConfirmOpen(false);
+      setScanResult(null);
     }
   };
 
@@ -284,7 +332,7 @@ export default function ScannerPage() {
       />
 
       {/* Scan Results */}
-      {scanResult && (
+      {scanResult && !confirmOpen && (
         <Card className="w-full max-w-sm bg-[#000000]/80 backdrop-blur-xl border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.8)] relative z-10 mb-6">
           <CardHeader>
             <CardTitle className="text-lg font-extrabold text-center uppercase tracking-widest text-white">
@@ -416,6 +464,78 @@ export default function ScannerPage() {
                 className="w-full mt-2 h-8 bg-red-500/20 text-red-400 hover:bg-red-500/30"
               >
                 Clear Cart
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Scan confirmation popup */}
+      {confirmOpen && scanResult?.product_details && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm sm:items-center" role="dialog" aria-modal="true" aria-label="Confirm scanned item">
+          <Card ref={dialogRef} tabIndex={-1} className="max-h-[92dvh] w-full max-w-sm overflow-y-auto border border-white/10 bg-[#0b0b0c]/95 shadow-[0_20px_50px_rgba(0,0,0,0.8)]">
+            <CardHeader>
+              <CardTitle className="text-center text-lg font-extrabold uppercase tracking-widest text-white">
+                {scanResult.needs_review ? "Possible match — verify" : "Is this the right part?"}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {scanResult.product_details.image_url?.startsWith("https://") && !imgError ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={scanResult.product_details.image_url} alt={scanResult.product_details.name} referrerPolicy="no-referrer" onError={() => setImgError(true)} className="mx-auto max-h-52 w-auto rounded-2xl object-contain" />
+              ) : (
+                <div className="mx-auto flex h-32 w-full items-center justify-center rounded-2xl border border-dashed border-white/15 bg-black/40 text-xs font-bold uppercase tracking-widest text-slate-500">
+                  No photo available
+                </div>
+              )}
+              <div className="text-center">
+                <p className="text-xl font-bold text-[#39FF14]">{scanResult.product_details.name}</p>
+                <p className="mt-1 text-sm text-gray-400">SKU: {scanResult.product_details.sku}</p>
+                <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-gray-500">{ESTIMATED_PRICE_LABEL}</p>
+                <p className="text-2xl font-bold text-[#39FF14]">{formatMoney(scanResult.product_details.base_price)}</p>
+                <p className="mt-1 text-xs text-gray-500">{FINAL_PRICE_NOTE}</p>
+                <p className="mt-2 text-xs text-gray-500">Confidence: {scanResult.confidence}%</p>
+              </div>
+              {scanResult.needs_review && (
+                <>
+                  <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-center text-xs font-semibold text-amber-200">
+                    {scanResult.reasoning}
+                  </p>
+                  <Button onClick={() => router.push(`/catalog/${encodeURIComponent(scanResult.product_details!.sku)}`)}
+                    className="h-10 w-full bg-white/10 font-bold uppercase text-slate-200 hover:bg-white/20">
+                    Verify in the catalog
+                  </Button>
+                </>
+              )}
+              {variantsSku !== scanResult.product_details.sku ? (
+                <p className="py-4 text-center text-sm text-slate-400">Checking color options…</p>
+              ) : variants.length >= 2 ? (
+                <VariantPicker
+                  key={scanResult.product_details.sku}
+                  variants={variants}
+                  currentSku={scanResult.product_details.sku}
+                  onAdd={(items) => { items.forEach(addItem); setConfirmOpen(false); setScanResult(null); }}
+                />
+              ) : (
+                <>
+                  <div className="flex items-center justify-center gap-3">
+                    <label className="text-sm text-slate-400" htmlFor="scan-qty">Qty</label>
+                    <input id="scan-qty" type="number" min={1} max={999} value={quantity}
+                      onChange={(e) => setQuantity(Math.max(1, Math.min(999, Math.floor(Number(e.target.value)) || 1)))}
+                      className="w-20 rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-white focus:border-[#39FF14]/50 focus:outline-none" />
+                  </div>
+                  <Button onClick={handleAddToCart} className="h-11 w-full bg-[#007BFF] font-bold uppercase text-white hover:bg-[#0062cc]">
+                    Confirm — add to cart
+                  </Button>
+                </>
+              )}
+              <Button onClick={() => { setConfirmOpen(false); setScanResult(null); fileInputRef.current?.click(); }}
+                className="h-10 w-full bg-white/10 font-bold uppercase text-slate-200 hover:bg-white/20">
+                Not it — rescan
+              </Button>
+              <Button onClick={() => setConfirmOpen(false)}
+                className="h-10 w-full bg-transparent font-bold uppercase text-slate-400 hover:bg-white/5">
+                Cancel
               </Button>
             </CardContent>
           </Card>

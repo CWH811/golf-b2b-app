@@ -32,6 +32,7 @@ export interface ScanProduct {
   category?: string | null;
   supplier?: string | null;
   description?: string | null;
+  image_url?: string | null;
 }
 
 /** Stage-1 model output: what the photo shows, no SKU picking yet. */

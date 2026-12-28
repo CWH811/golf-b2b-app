@@ -3,6 +3,8 @@ import { createSessionSupabaseClient } from '@/lib/supabase-server';
 import { logger } from '@/lib/logger';
 import { parseProfile } from '@/lib/profile';
 import { createRateLimiter } from '@/lib/rate-limit';
+import { syncSignupToGoHighLevel } from '@/lib/gohighlevel';
+import { scheduleGoHighLevelSync } from '@/lib/gohighlevel-schedule';
 import {
   buildSignupRequestNotification,
   sendAccountNotifications,
@@ -77,6 +79,21 @@ export async function POST() {
       return NextResponse.json(
         { success: true, status: 'skipped', reason: 'not_pending' },
         { status: 200 }
+      );
+    }
+    // CRM: pending-approval contact (tag + approval_status field).
+    // Before the alert dedupe so a repeat call can heal a missed
+    // sync; the upsert/tag calls are idempotent, rate-limited
+    // above, non-blocking, and no-op when GoHighLevel is unset.
+    const signupEmail = profile.email ?? user.email ?? null;
+    if (signupEmail) {
+      scheduleGoHighLevelSync(() =>
+        syncSignupToGoHighLevel({
+          email: signupEmail,
+          name: profile.fullName,
+          phone: profile.phone,
+          companyName: profile.companyName,
+        })
       );
     }
     if (alertedUserIds.has(user.id)) {

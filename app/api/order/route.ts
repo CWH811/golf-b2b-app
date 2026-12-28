@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { syncContactToGoHighLevel } from '@/lib/gohighlevel';
+import { syncOrderToGoHighLevel } from '@/lib/gohighlevel';
+import { scheduleGoHighLevelSync } from '@/lib/gohighlevel-schedule';
 import { logger } from '@/lib/logger';
 import { createSessionSupabaseClient } from '@/lib/supabase-server';
 import {
@@ -142,8 +143,24 @@ export async function POST(request: Request) {
     );
 
     if (user.email) {
-      // Non-blocking: CRM sync failures must never break ordering.
-      syncContactToGoHighLevel({ email: user.email, tags: ['GCore Order'], source: 'GCore Order' }).catch(() => {});
+      // Non-blocking (runs after the response): CRM contact +
+      // pipeline opportunity at Received. order.total is the
+      // catalog estimate; the final total replaces it in CRM
+      // when an admin confirms the order. Failures never break
+      // ordering, and this no-ops when GoHighLevel is unset.
+      const customerEmail = user.email;
+      scheduleGoHighLevelSync(() =>
+        syncOrderToGoHighLevel({
+          email: customerEmail,
+          name: contact.contactName,
+          companyName: contact.orgName,
+          orderNumber: order.orderNumber,
+          status: 'pending',
+          estimateTotal: order.total,
+          poNumber,
+          source: 'GCore Order',
+        })
+      );
     }
 
     return NextResponse.json({

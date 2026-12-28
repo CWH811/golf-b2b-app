@@ -15,6 +15,8 @@ import {
 } from '@/lib/notifications';
 import { createRateLimiter } from '@/lib/rate-limit';
 import { fetchOrderContact, type OrderContactClient } from '@/lib/order-contact';
+import { syncOrderToGoHighLevel } from '@/lib/gohighlevel';
+import { scheduleGoHighLevelSync } from '@/lib/gohighlevel-schedule';
 
 // Step 3 reorder: the source order's SKUs/quantities go through the
 // same create_order RPC as checkout, so lines are re-priced at
@@ -164,6 +166,24 @@ export async function POST(
         sourceOrderNumber: source.order_number ?? null,
       })
     );
+
+    if (user.email) {
+      // Same CRM sync as checkout (new order at Received), tagged
+      // as a reorder; non-blocking and no-op when unconfigured.
+      const customerEmail = user.email;
+      scheduleGoHighLevelSync(() =>
+        syncOrderToGoHighLevel({
+          email: customerEmail,
+          name: contact.contactName,
+          companyName: contact.orgName,
+          orderNumber: order.orderNumber,
+          status: 'pending',
+          estimateTotal: order.total,
+          source: 'GCore Reorder',
+          extraTags: ['GCore Reorder'],
+        })
+      );
+    }
 
     return NextResponse.json({
       success: true,

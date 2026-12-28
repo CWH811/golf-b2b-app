@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getAdminUser, isOwnerUser } from '../../auth';
 import { logAdminAction } from '../../auditLog';
-import { syncContactToGoHighLevel } from '@/lib/gohighlevel';
+import {
+  isGoHighLevelConfigured,
+  syncOrderToGoHighLevel,
+} from '@/lib/gohighlevel';
+import { scheduleGoHighLevelSync } from '@/lib/gohighlevel-schedule';
 import { logger } from '@/lib/logger';
 import {
   buildStatusNotification,
@@ -236,11 +240,42 @@ export async function PATCH(
     }
 
     if (previous.user_email) {
-      syncContactToGoHighLevel({
-        email: previous.user_email,
-        tags: ['GCore Order', `GCore Order: ${status}`],
-        source: 'GCore Order Status Update',
-      }).catch(() => {});
+      // CRM: move the order's pipeline opportunity to the new
+      // stage and refresh final total / tracking / invoice custom
+      // fields (admin_transition: opportunity + status tag only —
+      // never re-stamps last-order fields or clears dormant;
+      // cleared fields sync as explicit clears). Runs after the
+      // response; no-op when GoHighLevel is unconfigured, and
+      // failures never block fulfillment.
+      // Contact/org lookup only happens when CRM is configured,
+      // so the unconfigured path is byte-for-byte the old flow.
+      const customerEmail = previous.user_email;
+      const crmContact = isGoHighLevelConfigured()
+        ? await fetchOrderContact(
+            supabase as unknown as OrderContactClient,
+            previous.user_id,
+            previous.org_id ?? null
+          )
+        : { contactName: null, orgName: null };
+      scheduleGoHighLevelSync(() =>
+        syncOrderToGoHighLevel({
+          email: customerEmail,
+          name: crmContact.contactName,
+          companyName: crmContact.orgName,
+          orderNumber: previous.order_number ?? id.slice(0, 8),
+          status,
+          estimateTotal: previous.total,
+          finalTotal: fields.finalTotal,
+          poNumber: previous.po_number,
+          carrier: fields.carrier,
+          trackingNumber: fields.trackingNumber,
+          invoiceNumber: fields.invoiceNumber,
+          invoiceAmount: fields.invoiceAmount,
+          invoiceTerms: fields.invoiceTerms,
+          kind: 'admin_transition',
+          source: 'GCore Order Status Update',
+        })
+      );
     }
 
     return NextResponse.json({

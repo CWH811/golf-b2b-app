@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { getAdminUser, isOwnerUser } from '../auth';
 import { logAdminAction } from '../auditLog';
 import { logger } from '@/lib/logger';
+import {
+  isGoHighLevelConfigured,
+  syncApprovalStatusToGoHighLevel,
+} from '@/lib/gohighlevel';
+import { scheduleGoHighLevelSync } from '@/lib/gohighlevel-schedule';
 import { parseProfile } from '@/lib/profile';
 import { fetchAllPages } from '@/lib/pagination';
 import {
@@ -172,7 +177,10 @@ export async function POST(request: Request) {
       // re-approve/double-click). Best-effort: a failed read
       // means no email, never a blocked approval.
       let priorProfile: ReturnType<typeof parseProfile> = null;
-      if (action.status === 'approved') {
+      // Also read the profile for non-approval changes when CRM
+      // sync is configured, so pending/disabled tags + the
+      // approval_status field can mirror the decision.
+      if (action.status === 'approved' || isGoHighLevelConfigured()) {
         try {
           const { data: priorRow } = await supabase
             .from('profiles')
@@ -271,6 +279,22 @@ export async function POST(request: Request) {
           );
           notificationStatus = result?.status ?? null;
         }
+      }
+      // CRM: mirror the approval decision (single status tag +
+      // approval_status custom field). After the response,
+      // no-op when unconfigured, never blocks the admin action.
+      if (priorProfile?.email) {
+        const profileForCrm = priorProfile;
+        const approvalStatus = action.status;
+        scheduleGoHighLevelSync(() =>
+          syncApprovalStatusToGoHighLevel({
+            email: profileForCrm.email as string,
+            name: profileForCrm.fullName,
+            phone: profileForCrm.phone,
+            companyName: profileForCrm.companyName,
+            approvalStatus,
+          })
+        );
       }
       return NextResponse.json({
         success: true,
